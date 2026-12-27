@@ -47,6 +47,33 @@ def option(broker="longbridge", execution="L1"):
 
 
 class FeedsTest(unittest.TestCase):
+    def test_statement_opening_and_missing_execution(self):
+        row = feeds.fill("ibkr", "A", "XYZ", date(2026, 8, 1), "sell", "2", "4")
+        original = feeds.fill("longbridge", "L", "XYZ", date(2026, 7, 2), "buy", "2", "3")
+        reviewed = dict(account_hash="acct", asof="2026-08-04", executions=[row],
+                        opening_positions={"ABC": "0.5"}, statement_positions={"ABC": "0.5"})
+        seed = {"rows": [original], "cutoff": "2026-08-04", "verified_history": reviewed}
+        rows, opening = sync.migration_inputs(seed, "acct")
+        self.assertEqual(len(seed["rows"]), 1)
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(sync.reconcile(rows, {}, {"ABC": 0.5}, opening), {})
+        self.assertIn("ABC", sync.reconcile(rows, {}, {"ABC": 0.4}, opening))
+        self.assertNotIn("ABC", sync.build_live({"rows": rows}, [], [], "", "", NOW)["by_symbol"])
+        with self.assertRaises(FeedError):
+            sync.migration_inputs(seed, "other")
+        seed["rows"].append(row)
+        with self.assertRaises(FeedError):
+            sync.migration_inputs(seed, "acct")
+
+    @patch("requests.get")
+    def test_dns_fallback_does_not_send_flex_parameters(self, get):
+        get.return_value.json.return_value = {"Answer": [
+            {"type": 1, "data": "127.0.0.1"}, {"type": 1, "data": "23.210.7.56"}]}
+        self.assertEqual(feeds.addresses(True), ["23.210.7.56"])
+        for call in get.call_args_list:
+            self.assertEqual(set(call.kwargs["params"]), {"name", "type"})
+        self.assertEqual(feeds._FlexConnection("23.210.7.56").host, feeds.FLEX_HOST)
+
     def test_canonical_option(self):
         self.assertEqual(feeds.symbol_code("ABC280121C120000.US"), SYM)
         self.assertEqual(feeds.symbol_code("ABC.US"), "ABC")

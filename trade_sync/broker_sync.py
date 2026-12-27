@@ -98,14 +98,40 @@ def positions(rows):
     return net
 
 
-def reconcile(rows, lb, ib):
+def reconcile(rows, lb, ib, opening=None):
     actual = positions(rows)
+    for sym, qty in (opening or {}).items():
+        # A verified position with no execution is inventory for reconciliation
+        # only. Never create a fictitious purchase, price or strategy input.
+        actual[sym] += number(qty)
     errors = {}
     for key in sorted(set(actual) | set(lb) | set(ib)):
         left, right = number(lb.get(key, 0)), number(ib.get(key, 0))
         if left < 0 or right < 0 or abs(actual[key] - left - right) > Decimal("0.000001"):
             errors[key] = dict(replay=str(actual[key]), longbridge=str(left), ibkr=str(right))
     return errors
+
+
+def migration_inputs(seed, account_hash):
+    reviewed = seed.get("verified_history")
+    if not reviewed:
+        return seed["rows"], {}
+    if reviewed["account_hash"] != account_hash or reviewed["asof"] != seed["cutoff"]:
+        raise FeedError("迁移记录与账户或截止日不一致")
+    extra = unique(reviewed["executions"])
+    for r in extra:
+        if r["broker"] != "ibkr" or day(r["trade_date"]) > day(seed["cutoff"]):
+            raise FeedError("补录成交来源或日期不符合迁移范围")
+        if any(all(r[k] == old[k] for k in ("symbol", "trade_date", "side", "shares", "price"))
+               for old in seed["rows"]):
+            raise FeedError("旧表中已存在相同成交，请重新核对")
+    rows = seed["rows"] + extra
+    opening = reviewed["opening_positions"]
+    for sym, qty in opening.items():
+        if (number(qty) <= 0 or number(qty) != number(reviewed["statement_positions"].get(sym))
+                or any(r["symbol"] == sym for r in rows)):
+            raise FeedError("期初持仓与券商期末报表或旧表不符")
+    return rows, opening
 
 
 def read_ibkr(credentials, first, now, previous, refresh=False):
@@ -206,14 +232,19 @@ def synchronize(now, new_credentials=None):
     ib, ib_pos, end, account = read_ibkr(creds, first, now, previous, bool(new_credentials))
     if new_credentials:
         put(CREDENTIALS, new_credentials)
-    diff = reconcile(seed["rows"] + lb + ib, lb_pos, ib_pos)
+    base_rows, opening = migration_inputs(seed, account)
+    diff = reconcile(base_rows + lb + ib, lb_pos, ib_pos, opening)
     put(CHECK, dict(differences=diff, checked_at=now.isoformat(), activity_end=end))
-    summary.update(ibkr=len(ib), activity_end=end, differences=len(diff))
+    summary.update(ibkr=len(ib), activity_end=end, differences=len(diff),
+                   restored=len(base_rows) - len(seed["rows"]), opening_positions=len(opening))
     if diff:
         return dict(summary, status="mismatch")
-    if not previous and read_baseline() != seed:
+    if not previous and read_baseline() != {k: seed[k] for k in ("cutoff", "rows")}:
         raise FeedError("预览期间旧表成交有变，请重新执行 init 核对截止日期")
-    live = build_live(seed, lb, ib, end, account, now)
+    live = build_live({"rows": base_rows}, lb, ib, end, account, now)
+    live["opening_positions"] = opening
+    live["positions"] = {k: str(number(lb_pos.get(k, 0)) + number(ib_pos.get(k, 0)))
+                         for k in set(lb_pos) | set(ib_pos)}
     put(store.BROKER_LIVE, live)
     return dict(summary, status="live")
 

@@ -142,17 +142,22 @@ def addresses(doh):
         # tct-sh can receive wrong answers from the system resolver. The DNS
         # service gets only the public hostname. No Flex parameters go to it.
         import requests
-        try:
-            res = requests.get("https://doh.pub/dns-query", params={"name": FLEX_HOST, "type": "A"},
-                               headers={"Accept": "application/dns-json"}, timeout=6,
-                               allow_redirects=False)
-            res.raise_for_status()
-            ips = [IPv4Address(a["data"]) for a in res.json()["Answer"] if a["type"] == 1]
-            public = [str(ip) for ip in ips if ip.is_global and not ip.is_multicast]
-            if public:
-                return public[:3]
-        except (requests.RequestException, ValueError, KeyError, TypeError):
-            pass
+        # Resolve the provider's CDN alias as well. A single incorrect A record
+        # should not take the whole job down. The URL, Host, SNI and certificate
+        # verification always use FLEX_HOST, including on fallback.
+        public = []
+        for hostname in ("www.interactivebrokers.com.edgekey.net", FLEX_HOST):
+            try:
+                res = requests.get("https://doh.pub/dns-query", params={"name": hostname, "type": "A"},
+                                   headers={"Accept": "application/dns-json"}, timeout=6,
+                                   allow_redirects=False)
+                res.raise_for_status()
+                ips = [IPv4Address(a["data"]) for a in res.json()["Answer"] if a["type"] == 1]
+                public += [str(ip) for ip in ips if ip.is_global and not ip.is_multicast][:3]
+            except (requests.RequestException, ValueError, KeyError, TypeError):
+                continue
+        if public:
+            return list(dict.fromkeys(public))
     return [FLEX_HOST]
 
 
