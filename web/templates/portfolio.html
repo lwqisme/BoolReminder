@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>交易报表 · BOLL</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='portfolio.css', v=1) }}">
+  <script defer src="{{ url_for('static', filename='portfolio.js', v=1) }}"></script>
+</head>
+<body>
+  <header class="mast">
+    <div class="wrap mastline">
+      <a class="brand" href="/" aria-label="BOLL 首页">
+        <svg width="30" height="30" viewBox="0 0 32 32" aria-hidden="true">
+          <rect width="32" height="32" rx="9" fill="currentColor"/>
+          <path d="M8 22v-6m5 6V9m5 13V13m5 9V6" stroke="white" stroke-width="2.8" stroke-linecap="round"/>
+        </svg>BOLL
+      </a>
+      <nav aria-label="网站导航">
+        <a href="/">首页</a><a href="/drawdown">回撤分析</a><a href="/strategy-lab/parameter-lab">参数实验室</a>
+      </nav>
+    </div>
+  </header>
+  <main class="wrap">
+    <div class="pagehead">
+      <div>
+        <h1>交易报表</h1>
+        <div class="sync" role="status" id="sync">正在读取成交快照…</div>
+      </div>
+      <div class="tools">
+        <div class="switch" role="group" aria-label="报表数据源" id="books">
+          <button data-book="live">IBKR + 长桥</button>
+          <button data-book="archive">原表快照</button>
+        </div>
+        <button id="refresh" class="outline" aria-label="刷新报表" title="重新读取成交快照和最新可用报价">
+          <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6v5h-5M4 18v-5h5M5 8a8 8 0 0 1 14-1l1 4m-16 2 1 4a8 8 0 0 0 14-1"/></svg>刷新
+        </button>
+      </div>
+    </div>
+    <div class="tabs">
+      <nav aria-label="报表选择">
+        <a id="holding" href="/portfolio/holding">持仓 <span>Holding</span><b></b></a>
+        <a id="sold" href="/portfolio/sold">已卖出 <span>Sold</span><b></b></a>
+      </nav>
+      <span class="unit">美元 USD</span>
+    </div>
+    <div id="state" class="notice" role="status" hidden></div>
+    <noscript>请启用 JavaScript 查看交易报表。</noscript>
+    <section id="content" hidden>
+      <div class="filters">
+        <div class="tools">
+          <div class="filter" id="kinds" role="group" aria-label="资产类型">
+            <button data-kind="all" aria-pressed="true">全部</button>
+            <button data-kind="stock">股票</button>
+            <button data-kind="option">期权</button>
+          </div>
+          <select id="year" aria-label="卖出年份" hidden></select>
+        </div>
+        <label class="search">
+          <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
+          <input id="search" type="search" autocomplete="off" placeholder="搜索代码或合约" aria-label="搜索代码或合约">
+        </label>
+      </div>
+      <div id="stats" class="panel stats" aria-label="筛选结果汇总"></div>
+      <div id="warnings" role="status" hidden></div>
+      <div class="charts" id="charts">
+        <section class="panel">
+          <div class="section-title">
+            <h2>持仓分布</h2>
+            <div class="switch mini" role="group" aria-label="占比口径" id="weights">
+              <button data-weight="cost" aria-pressed="true">成本</button>
+              <button data-weight="value">市值</button>
+            </div>
+          </div>
+          <div id="allocation"></div>
+        </section>
+        <section class="panel">
+          <div class="section-title">
+            <h2 id="plotTitle">盈亏分布</h2>
+            <div class="switch mini" role="group" aria-label="分布指标" id="metrics">
+              <button data-metric="pnl" aria-pressed="true">金额</button>
+              <button data-metric="rate">盈亏率</button>
+              <button data-metric="remaining">剩余可买</button>
+            </div>
+          </div>
+          <div id="bars" tabindex="0" aria-label="各标的盈亏分布"></div>
+          <button class="plain" id="more" aria-controls="bars" aria-expanded="false" hidden></button>
+        </section>
+      </div>
+      <section class="panel ledger">
+        <div class="section-title">
+          <div class="tools"><h2 id="tableTitle">持仓明细</h2><span id="count"></span></div>
+          <div class="tools">
+            <button id="reset" class="plain" hidden>清除筛选</button>
+            <button id="export" class="outline">
+              <svg width="15" height="15" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg>导出 CSV
+            </button>
+          </div>
+        </div>
+        <div class="scroll">
+          <table aria-labelledby="tableTitle">
+            <thead id="columns"></thead>
+            <tbody id="rows"></tbody>
+          </table>
+        </div>
+        <p id="empty" class="empty" hidden>没有符合条件的标的。</p>
+        <footer id="legend"></footer>
+      </section>
+      <details class="method">
+        <summary>计算方式与数据来源</summary>
+        <p id="cutoff"></p>
+        <p>原表同一行的买入与卖出保持配对。其余卖出按先进先出拆分，优先使用较早的原表持仓。券商已知的批次只匹配同一家券商。卖出部分进入 Sold，余量留在 Holding。</p>
+        <p>持仓盈亏等于市值减买入成本，已实现盈亏等于卖出金额减对应买入成本。盈亏率按合计盈亏除以对应成本计算。按原表口径排除 AAC，不计手续费、分红及税费。期权按张列示，每张金额按报价乘以 100 计算。</p>
+        <p>剩余可买等于原表的目标总价位减持仓成本。部分卖出后按余量分摊目标，未填目标时留空。这个数值只反映原表目标差额，账户现金和策略参数另行管理。</p>
+        <p>持仓数量按最近一次通过核对的成交快照统计。行情与成交可能有延迟。缺少成本或报价的标的不计入盈亏和盈亏率，已知市值仍计入合计。内部按原始金额汇总，按显示精度四舍五入。</p>
+      </details>
+    </section>
+  </main>
+</body>
+</html>

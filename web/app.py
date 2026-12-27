@@ -107,9 +107,11 @@ from trade_sync.store import (
 import watchlist_boll_filter
 from watchlist_boll_filter import main, run_analysis_and_notify, WatchlistBollFilterResult
 from report.html_generator import generate_html_report
+from web.portfolio import portfolio
 
 # 全局变量
 app = Flask(__name__)
+app.register_blueprint(portfolio)
 _leaps_option_provider_lock = threading.Lock()
 _leaps_option_provider: object | None = None
 _leaps_option_provider_api_key = ""
@@ -1141,6 +1143,7 @@ INDEX_TEMPLATE = """
         .hero-card strong { display: block; font-size: 17px; margin-bottom: 7px; }
         .hero-card span { font-size: 13px; opacity: 0.9; line-height: 1.5; }
         .hero-card.drawdown { background: linear-gradient(135deg, #07689f 0%, #0b75ae 58%, #2563eb 100%); }
+        .hero-card.portfolio { background: linear-gradient(135deg, #103a63, #126479 72%, #128887); }
         .hero-card.strategy { background: linear-gradient(135deg, #0f766e 0%, #059669 100%); }
         .hero-card.portal { background: linear-gradient(135deg, #334155 0%, #0f172a 100%); }
         .hero-card.parameter { background: linear-gradient(135deg, #7c3aed 0%, #4f46e5 100%); }
@@ -1186,6 +1189,10 @@ INDEX_TEMPLATE = """
         <div id="status"></div>
 
         <div class="hero-grid">
+            <a href="/portfolio" class="hero-card portfolio">
+                <strong>交易报表</strong>
+                <span>Holding 持仓 · Sold 已卖出 · 逐笔盈亏</span>
+            </a>
             <a href="/drawdown" class="hero-card drawdown">
                 <strong>Drawdown 图表</strong>
                 <span>查看单股票回撤、加仓与卖出图层</span>
@@ -1433,6 +1440,7 @@ DRAWDOWN_TEMPLATE = """
                 <p class="header-sub">回撤分析 · 加仓与卖出图层</p>
             </div>
             <div class="header-actions">
+                <a href="/portfolio" class="btn btn-secondary">交易报表</a>
                 <a href="/" class="btn btn-secondary">BOLL 首页</a>
                 <a href="http://aqcloud.ltd" class="btn btn-secondary" target="_blank">AQCloud 首页</a>
             </div>
@@ -3439,6 +3447,7 @@ STRATEGY_LAB_TEMPLATE = """
             </div>
             <div class="header-actions">
                 <a href="/strategy-lab/parameter-lab" class="btn btn-secondary">参数实验室</a>
+                <a href="/portfolio" class="btn btn-secondary">交易报表</a>
                 <a href="/" class="btn btn-secondary">BOLL 首页</a>
                 <a href="/drawdown" class="btn btn-secondary">Drawdown</a>
             </div>
