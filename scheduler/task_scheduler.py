@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 from config.config_manager import ConfigManager
 from watchlist_boll_filter import run_analysis_and_notify
 from scheduler.token_refresher import refresh_longbridge_token
+from trade_sync.broker_sync import scheduled_sync
 
 # 配置日志
 logging.basicConfig(
@@ -41,6 +42,17 @@ class TaskScheduler:
         self.is_active_instance = is_active_instance
         self.scheduler = BackgroundScheduler(timezone=pytz.timezone('Asia/Shanghai'))
         self._setup_job()
+        for key, hours, minutes in (("market", "0-5,22-23", "9,24,39,54"),
+                                    ("catchup", "8,20", "9")):
+            self.scheduler.add_job(
+                self._sync_brokers, "cron", hour=hours, minute=minutes,
+                id=f"broker_sync_{key}", name="券商成交与持仓核对",
+                replace_existing=True, max_instances=1, coalesce=True, misfire_grace_time=180,
+            )
+
+    def _sync_brokers(self):
+        if not self.is_active_instance or self.is_active_instance():
+            scheduled_sync()
     
     def _setup_job(self):
         """设置定时任务"""

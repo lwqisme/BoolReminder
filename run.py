@@ -19,6 +19,9 @@ from web.app import app, init_app
 from scheduler.task_scheduler import TaskScheduler
 from scheduler.signal_scheduler import SignalScheduler
 from scheduler import set_scheduler, set_signal_scheduler
+from trade_sync.broker_web import install_broker_guard
+
+install_broker_guard(app)
 
 # 配置日志
 logging.basicConfig(

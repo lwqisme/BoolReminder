@@ -149,7 +149,8 @@ class OpenPositionsTest(unittest.TestCase):
                         date(2026, 2, 6), "buy", 100, 6.57, 657.0,
                         date(2026, 6, 18), 240.0, "call"),
         ]
-        positions = compute_open_positions(trades)
+        # as_of 必须固定在到期前：默认 date.today() 会让测试在 2026-06-18 后变成 time-bomb
+        positions = compute_open_positions(trades, as_of=date(2026, 6, 1))
         self.assertEqual(len(positions), 1)
         self.assertEqual(positions[0].total_quantity, 100)
 
@@ -162,7 +163,7 @@ class OpenPositionsTest(unittest.TestCase):
                         date(2026, 4, 10), "sell", 50, 12.0, 600.0,
                         date(2026, 6, 18), 240.0, "call"),
         ]
-        positions = compute_open_positions(trades)
+        positions = compute_open_positions(trades, as_of=date(2026, 6, 1))
         self.assertEqual(len(positions), 1)
         self.assertEqual(positions[0].total_quantity, 50)
 

@@ -7,6 +7,7 @@ from apscheduler.triggers.cron import CronTrigger
 
 from drawdown.strategy_signal import generate_all_signals
 from notify.email_sender import EmailSender
+from trade_sync.broker_sync import require_fresh_snapshot
 
 logger = logging.getLogger(__name__)
 
@@ -39,6 +40,7 @@ class SignalScheduler:
     def _run(self):
         logger.info("开始生成盘中策略信号...")
         try:
+            require_fresh_snapshot()
             results = generate_all_signals(dry_run=False)
         except Exception as e:
             logger.error(f"信号生成失败: {e}", exc_info=True)

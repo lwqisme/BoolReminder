@@ -47,8 +47,8 @@ class SignalSchedulerLeapsTest(unittest.TestCase):
             mock_date.side_effect = lambda *args, **kw: date(*args, **kw)
             sched._run()
 
-        self.email_sender.send_report_simple.assert_called_once()
-        call_args = self.email_sender.send_report_simple.call_args
+        self.email_sender.send_html_email.assert_called_once()
+        call_args = self.email_sender.send_html_email.call_args
         subject = call_args[0][0]
         body = call_args[0][1]
 
@@ -82,8 +82,8 @@ class SignalSchedulerLeapsTest(unittest.TestCase):
             mock_date.side_effect = lambda *args, **kw: date(*args, **kw)
             sched._run()
 
-        self.email_sender.send_report_simple.assert_called_once()
-        body = self.email_sender.send_report_simple.call_args[0][1]
+        self.email_sender.send_html_email.assert_called_once()
+        body = self.email_sender.send_html_email.call_args[0][1]
         self.assertIn("AMZN", body)
         self.assertIn("S1", body)
         self.assertIn("47%", body)
@@ -95,7 +95,7 @@ class SignalSchedulerLeapsTest(unittest.TestCase):
             {
                 "symbol": "AMZN",
                 "signals": [
-                    {"action": "buy", "shares": 10, "price": 200.0, "reason": "test"},
+                    {"status": "signal", "action": "buy", "shares": 10, "price": 200.0, "reason": "test"},
                 ],
             },
             {
@@ -120,8 +120,8 @@ class SignalSchedulerLeapsTest(unittest.TestCase):
             mock_date.side_effect = lambda *args, **kw: date(*args, **kw)
             sched._run()
 
-        self.email_sender.send_report_simple.assert_called_once()
-        body = self.email_sender.send_report_simple.call_args[0][1]
+        self.email_sender.send_html_email.assert_called_once()
+        body = self.email_sender.send_html_email.call_args[0][1]
         self.assertIn("AMZN", body)
         self.assertIn("GOOGL", body)
 
@@ -138,7 +138,17 @@ class SignalSchedulerLeapsTest(unittest.TestCase):
             mock_date.side_effect = lambda *args, **kw: date(*args, **kw)
             sched._run()
 
+        self.email_sender.send_html_email.assert_not_called()
         self.email_sender.send_report_simple.assert_not_called()
+
+    @patch("scheduler.signal_scheduler.generate_all_signals")
+    @patch("scheduler.signal_scheduler.require_fresh_snapshot", side_effect=RuntimeError("stale snapshot"))
+    def test_unsynced_holdings_block_signal_generation(self, check, generate):
+        self._make_scheduler()._run()
+        check.assert_called_once()
+        generate.assert_not_called()
+        self.email_sender.send_html_email.assert_not_called()
+        self.email_sender.send_report_simple.assert_called_once()
 
     @patch("scheduler.signal_scheduler.generate_all_signals")
     def test_error_email_when_generation_fails(self, mock_gen):

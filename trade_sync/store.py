@@ -14,6 +14,7 @@ TRADE_SYNC_DIR = DATA_DIR / "trade_sync"
 RAW_DIR = TRADE_SYNC_DIR / "raw"
 LATEST_DIR = TRADE_SYNC_DIR / "latest"
 BY_SYMBOL_DIR = TRADE_SYNC_DIR / "by_symbol"
+BROKER_LIVE = TRADE_SYNC_DIR / "brokers" / "live.json"
 ACCOUNT_LATEST_PATH = LATEST_DIR / "account_latest.json"
 SIGNAL_TARGETS_LATEST_PATH = LATEST_DIR / "signal_targets_latest.json"
 DRAWDOWN_CACHE_DIR = DATA_DIR / "drawdown_cache"
@@ -170,6 +171,9 @@ def load_signal_targets_snapshot() -> dict[str, Any] | None:
 
 
 def load_symbol_snapshot(symbol: str) -> dict[str, Any] | None:
+    if BROKER_LIVE.exists():
+        snapshots = _read_json(BROKER_LIVE)["by_symbol"]
+        return snapshots.get(symbol.upper()) or snapshots.get(symbol.upper().removesuffix(".US"))
     ensure_storage_dirs()
     path = BY_SYMBOL_DIR / f"{symbol.upper()}.json"
     if not path.exists():
@@ -178,6 +182,8 @@ def load_symbol_snapshot(symbol: str) -> dict[str, Any] | None:
 
 
 def list_synced_symbols() -> list[str]:
+    if BROKER_LIVE.exists():
+        return sorted(_read_json(BROKER_LIVE)["by_symbol"])
     ensure_storage_dirs()
     return sorted(path.stem.upper() for path in BY_SYMBOL_DIR.glob("*.json"))
 

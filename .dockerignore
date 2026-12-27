@@ -17,3 +17,5 @@ config/config.yaml
 .longbridge_tokens/
 .env
 .env.*
+
+config/.broker-flex*

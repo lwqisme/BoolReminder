@@ -62,3 +62,5 @@ node_modules/
 *.bak_*
 *.tmp
 .omo/
+
+config/.broker-flex*
