@@ -17,7 +17,6 @@
                     <p>Strategy + params full lab</p>
                 </div>
                 <div class="actions">
-                    <a href="/portfolio">交易报表</a>
                     <a href="/strategy-lab">主实验室</a>
                     <a href="/">BOLL 首页</a>
                     <a href="/api/strategy-lab/parameter-lab/registry">Registry JSON</a>
@@ -30,6 +29,7 @@
                 <button class="main-tab-btn" data-tab="preset-signal" onclick="switchMainTab('preset-signal')">💾 预设 & 信号</button>
                 <button class="main-tab-btn" data-tab="score-ga" onclick="switchMainTab('score-ga')">🎯 评分 & GA</button>
                 <button class="main-tab-btn" data-tab="leaps-ga" onclick="switchMainTab('leaps-ga')">🧬 LEAPS GA</button>
+                {% include "_portfolio_links.html" %}
             </nav>
 
             <!-- ── Tab: Backtest ──────────────────────────────── -->

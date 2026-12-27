@@ -217,6 +217,22 @@ class LedgerTests(unittest.TestCase):
         self.assertEqual(client.get("/portfolio/report?book=archive", auth=auth).status_code, 200)
 
 
+class LabLinksTest(unittest.TestCase):
+    def test_both_labs_link_directly_to_each_report_in_a_new_tab(self):
+        from web.app import app
+
+        client = app.test_client()
+        for lab in ("/strategy-lab", "/strategy-lab/parameter-lab"):
+            with self.subTest(lab=lab):
+                response = client.get(lab)
+                self.assertEqual(response.status_code, 200)
+                html = response.get_data(as_text=True)
+                for report in ("holding", "sold"):
+                    href = f'/portfolio/{report}'
+                    self.assertEqual(html.count(f'href="{href}" target="_blank" rel="noopener"'), 1)
+                    self.assertEqual(client.get(href).status_code, 401)
+
+
 class PriceTests(unittest.TestCase):
     @patch("drawdown.generate_drawdown_report.build_longbridge_quote_context")
     def test_stock_quote_batch_keeps_exchange_time_and_only_requested_symbols(self, build):

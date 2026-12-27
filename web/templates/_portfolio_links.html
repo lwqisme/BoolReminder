@@ -1,0 +1,7 @@
+{# Open separately so a running experiment and unsaved parameters stay in place. #}
+{% for report, label in [('holding', '持仓 Holding'), ('sold', '已卖出 Sold')] %}
+<a class="btn lab-report-link" href="/portfolio/{{ report }}" target="_blank" rel="noopener"
+   title="在新标签页打开交易报表 · {{ label }}">
+    {{ label }} <span aria-hidden="true">↗</span>
+</a>
+{% endfor %}

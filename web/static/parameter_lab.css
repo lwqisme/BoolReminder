@@ -1357,6 +1357,27 @@
                 inset 0 1px 0 rgba(255, 255, 255, 0.95);
             font-weight: 700;
         }
+        .main-tab-nav .lab-report-link {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            gap: 6px;
+            min-height: 38px;
+            padding: 8px 17px;
+            color: #fff;
+            background: var(--blue);
+            border-radius: 999px;
+            font-size: 13px;
+            font-weight: 700;
+            white-space: nowrap;
+            text-decoration: none;
+        }
+        .main-tab-nav .lab-report-link:hover { background: #0754b6; }
+        @media (max-width: 900px) {
+            .main-tab-nav { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border-radius: 18px; }
+            .main-tab-btn { min-width: 0; padding: 6px 2px; font-size: 12px; word-break: keep-all; text-wrap: balance; }
+            .main-tab-nav .lab-report-link { grid-column: span 2; padding: 7px 4px; }
+        }
         .main-tab-panel { display: none; }
         .main-tab-panel.active { display: block; }
 

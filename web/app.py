@@ -1818,6 +1818,7 @@ STRATEGY_LAB_TEMPLATE = """
         }
         .title-block p { margin: 10px 0 0; color: var(--muted); line-height: 1.55; max-width: 760px; }
         .header-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+        .header-actions .lab-report-link { gap: 6px; }
         .quick-stats {
             display: grid;
             grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -3446,8 +3447,8 @@ STRATEGY_LAB_TEMPLATE = """
                 <p>按交易日时序演算股票回撤加仓、卖出规则和现金复用。</p>
             </div>
             <div class="header-actions">
+                {% include "_portfolio_links.html" %}
                 <a href="/strategy-lab/parameter-lab" class="btn btn-secondary">参数实验室</a>
-                <a href="/portfolio" class="btn btn-secondary">交易报表</a>
                 <a href="/" class="btn btn-secondary">BOLL 首页</a>
                 <a href="/drawdown" class="btn btn-secondary">Drawdown</a>
             </div>
