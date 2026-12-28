@@ -64,3 +64,6 @@ node_modules/
 .omo/
 
 config/.broker-flex*
+
+# Local LEAPS GA experiment data and reports
+.research/

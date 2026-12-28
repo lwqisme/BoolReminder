@@ -10589,6 +10589,12 @@ def api_strategy_lab_parameter_lab_leaps_ga_evolve():
             total_capital=float(payload.get("total_capital") or 10000),
         )
 
+        engine_version = str(payload.get("engine_version") or "v1")
+        if engine_version not in {"v1", "v2"}:
+            return _json_error("未知 LEAPS GA 引擎", 400)
+        if engine_version == "v2" and ga_config.capital_mode != "fixed":
+            return _json_error("LEAPS GA V2 实验版只支持固定仓位", 400)
+
         # Filter out option contract codes (OCC format: TICKER+YYMMDD+C/P+STRIKE*1000)
         import re as _re
         _OCC_RE = _re.compile(r'^[A-Z]+\d{6}[CP]\d{8}(?:\.US)?$')
@@ -10648,7 +10654,21 @@ def api_strategy_lab_parameter_lab_leaps_ga_evolve():
         )
 
         param_ranges = LeapsParamRanges.from_dict(payload.get("param_ranges"))
-        result = evolve_leaps_parameters(price_series_by_symbol, ga_config, param_ranges, min_entry_date=start_date)
+        if engine_version == "v2":
+            from drawdown.leaps_option_ga_v2 import evolve_leaps_parameters_v2
+            # Opt-in research path. Do not alter the worker or V1 / live signals.
+            result = evolve_leaps_parameters_v2(
+                price_series_by_symbol, ga_config, param_ranges,
+                min_entry_date=start_date, end_date=end_date,
+                risk_penalty=float(payload.get("risk_penalty", 1.0)),
+                cost_bps=float(payload.get("cost_bps", 0.0)),
+                search=str(payload.get("search", "islands")),
+                robust_folds=int(payload.get("robust_folds", 3)),
+                max_drawdown_limit=(float(payload["max_drawdown_limit"])
+                                    if payload.get("max_drawdown_limit") is not None else None),
+            )
+        else:
+            result = evolve_leaps_parameters(price_series_by_symbol, ga_config, param_ranges, min_entry_date=start_date)
 
         elapsed_ms = round((time.perf_counter() - started) * 1000, 3)
         best = result.get("best") if isinstance(result.get("best"), dict) else {}
@@ -10668,6 +10688,10 @@ def api_strategy_lab_parameter_lab_leaps_ga_evolve():
             "result": result,
             "failed_symbols": failed_symbols,
             "elapsed_ms": elapsed_ms,
+            **({"price_series_by_symbol": {
+                symbol: [[d.isoformat(), p] for d, p in pts]
+                for symbol, pts in price_series_by_symbol.items()
+            }} if engine_version == "v2" else {}),
         })
 
     except ValueError as exc:
