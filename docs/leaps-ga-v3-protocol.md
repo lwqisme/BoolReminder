@@ -50,3 +50,7 @@ and all ten original GA E2E cases passed through a local isolated Flask
 test client with frozen price fixtures. The latter avoids macOS' native
 port 5000 conflict; it tests API handlers/worker lifecycle rather than
 production network transport. Rendered inline JS passed Node syntax checks.
+
+## Diagnostic-only results UI
+
+Every run reports overlapping training rejection counts and the five closest training candidates (ordered by failed gate count, then existing training fitness), full and block metrics, parameters, and individual reasons. Neighborhood and validation checks are displayed in actual training/check order only. The extra diagnostic rows reuse already evaluated metrics; no winner, holdout evaluation, search policy, or trade execution semantics change. Diagnostic candidates cannot become live presets.

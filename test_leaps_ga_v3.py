@@ -47,6 +47,8 @@ class V3Test(unittest.TestCase):
         b=self.run_fake(altered)
         self.assertEqual(a["best"]["key"],b["best"]["key"])
         self.assertEqual(a["snapshots"],b["snapshots"])
+        for key in ("training_diagnostics","neighborhood_diagnostics","validation_diagnostics"):
+            self.assertEqual(a["v3_report"][key],b["v3_report"][key])
         self.assertEqual(a["best"]["validation"],b["best"]["validation"])
         self.assertEqual(a["v3_report"]["status"],"holdout_pass")
         self.assertEqual(b["v3_report"]["status"],"holdout_fail")
@@ -62,6 +64,10 @@ class V3Test(unittest.TestCase):
         self.assertLessEqual(r["v3_report"]["validation_reviewed"],5)
         self.assertEqual(r["v3_report"]["validation_reviewed"],r["v3_report"]["validation_rejection_counts"]["insufficient_trades"])
         self.assertTrue(all(end<HOLD[0] for _,end,_ in FakeEvaluator.calls))
+        diag=r["v3_report"]["validation_diagnostics"]
+        self.assertEqual(len(diag),r["v3_report"]["validation_reviewed"])
+        self.assertTrue(all(x["validation"]["trade_count"]==0 and not x["validation"]["passed"] for x in diag))
+        self.assertTrue(all("holdout" not in x for x in diag))
     def test_budget_and_seed(self):
         cfg=LeapsEvolutionConfig(population_size=100,generations=100,seed=None)
         state=random.getstate()
@@ -80,6 +86,20 @@ class V3Test(unittest.TestCase):
     def test_flat_prices_no_candidate_and_short_window_rejected(self):
         r=evolve_leaps_parameters_v3({"A":DATA["A"]},CFG,min_entry_date=START,end_date=END)
         self.assertIsNone(r["best"]);self.assertFalse(r["v3_report"]["holdout_evaluated"])
+        report=r["v3_report"]
+        self.assertEqual(report["training_gate_passed"],0)
+        self.assertEqual(report["training_rejection_counts"]["insufficient_trades"],r["total_evaluated"])
+        self.assertEqual(report["training_rejection_counts"]["nonpositive_score"],r["total_evaluated"])
+        self.assertEqual(len(report["training_diagnostics"]),5)
+        for row in report["training_diagnostics"]:
+            self.assertEqual(row["training"]["trade_count"],0)
+            self.assertEqual(row["training_reasons"],["insufficient_trades","nonpositive_score"])
+            self.assertEqual(len(row["train_blocks"]),2)
+            self.assertIn("stage1_days",row["params"])
+            self.assertNotIn("validation",row)
+        self.assertEqual(report["neighborhood_diagnostics"],[])
+        self.assertEqual(report["validation_diagnostics"],[])
+        self.assertEqual(r["final_population"],[])
         with self.assertRaises(ValueError):
             evolve_leaps_parameters_v3(DATA,CFG,min_entry_date=START,end_date=START+timedelta(days=300))
     def test_api_and_rendered_scripts(self):
@@ -91,7 +111,9 @@ class V3Test(unittest.TestCase):
             response=cli.post("/api/strategy-lab/parameter-lab/leaps-ga-evolve",json={"engine_version":"v3","symbols":["AAPL.US"],"start":START.isoformat(),"end":END.isoformat(),"population_size":4,"generations":2})
             self.assertEqual(response.status_code,200,response.get_data(as_text=True))
             self.assertEqual(response.get_json()["result"]["config"]["engine_version"],"v3")
-            self.assertIsNone(response.get_json()["result"]["best"])
+            result=response.get_json()["result"]
+            self.assertIsNone(result["best"])
+            self.assertEqual(len(result["v3_report"]["training_diagnostics"]),5)
             with patch.object(ps,"fetch_longbridge_daily_candles",side_effect=lambda ctx,s,start,end: fetch(ctx,s,start,end) if s=="AAPL.US" else []):
                 missing=cli.post("/api/strategy-lab/parameter-lab/leaps-ga-evolve",json={"engine_version":"v3","symbols":["AAPL.US","NVDA.US"],"start":START.isoformat(),"end":END.isoformat(),"population_size":4,"generations":2})
                 self.assertEqual(missing.status_code,400,missing.get_data(as_text=True))
@@ -103,6 +125,26 @@ class V3Test(unittest.TestCase):
             for script in parser.scripts:
                 proc=subprocess.run(["node","--check"],input=script,text=True,capture_output=True)
                 self.assertEqual(proc.returncode,0,proc.stderr)
+            # Run the actual rendered diagnostic function in Node with DOM stubs.
+            js=next(x for x in parser.scripts if "function renderLeapsV3Results(result)" in x)
+            renderer=js[js.index("function renderLeapsV3Results(result)"):js.index("function renderLeapsGaResults(result, elapsedMs)")]
+            harness="""
+const elements={};
+const document={getElementById:id=>elements[id] || (elements[id]={style:{},innerHTML:''})};
+const Plotly={newPlot:()=>{}};
+const window={};
+const escapeHtml=s=>String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;');
+"""
+            assertions="""
+renderLeapsV3Results(result);
+const html=elements.leapsGaPopulation.innerHTML;
+if(!html.includes('训练诊断（非推荐策略）') || !html.includes('交易次数不足') ||
+   !html.includes('各段 0 / 0') || !html.includes('#5 参数') ||
+   !elements.leapsGaBest.innerHTML.includes('最终留出未运行') ||
+   window._leapsGaBest!==null || window._leapsGaPop.length!==0) throw Error('diagnostics missing or unsafe winner');
+"""
+            proc=subprocess.run(["node"],input=harness+renderer+"\nconst result="+json.dumps(result)+";\n"+assertions,text=True,capture_output=True)
+            self.assertEqual(proc.returncode,0,proc.stderr)
 
 if __name__=="__main__":
     unittest.main()

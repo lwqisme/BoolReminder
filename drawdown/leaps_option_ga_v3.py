@@ -181,8 +181,19 @@ def evolve_leaps_parameters_v3(series, config=None, param_ranges=None, *,
         snapshots.append(dict(generation=len(snapshots)+1,best_fitness=max(vals),
                               avg_fitness=sum(vals)/len(vals),worst_fitness=min(vals)))
     candidates=sorted(archive.values(),key=lambda x:(-x[2]["fitness"],x[0].key))
-    eligible=[r for r in candidates if r[2]["train_supported"] and r[2]["max_drawdown_constraint_met"]
-              and r[2]["train_score"]>0][:_SHORTLIST]
+    # Diagnostic-only reporting: count every training gate independently.
+    # These values never participate in selection or trigger additional evaluations.
+    def training_reasons(info):
+        return [reason for reason, failed in (
+            ("insufficient_trades", not info["train_supported"]),
+            ("drawdown", not info["max_drawdown_constraint_met"]),
+            ("nonpositive_score", info["train_score"]<=0),
+        ) if failed]
+
+    training_rejection_counts={key:sum(key in training_reasons(r[2]) for r in candidates)
+                               for key in ("insufficient_trades","drawdown","nonpositive_score")}
+    all_eligible=[r for r in candidates if not training_reasons(r[2])]
+    eligible=all_eligible[:_SHORTLIST]
     stable=[]
     reviewed=[]
     for ind,full,info in eligible:
@@ -217,13 +228,27 @@ def evolve_leaps_parameters_v3(series, config=None, param_ranges=None, *,
             winner=(ind,full,row)
             break
 
+    def diagnostic_row(record):
+        ind,full,info=record
+        return {"key":ind.key, "params":ind.to_params_dict(), "training":_public_metrics(full),
+                **info, "training_reasons":training_reasons(info)}
+
+    # Show the nearest training candidates by number of failed gates, then
+    # existing training fitness. This is a diagnostic ranking only, never a
+    # substitute winner. The validation list is kept in actual gate order.
+    nearest=sorted(candidates,key=lambda r:(len(training_reasons(r[2])),-r[2]["fitness"],r[0].key))[:5]
     best=None
     report=dict(status="no_qualified_candidate",holdout_evaluated=False,
                 training_windows=[_window(e) for e in train_e],
                 validation_window=_window(val_e),
                 holdout_window={"start":holdout[0].isoformat(),"end":holdout[1].isoformat()},
                 development_symbols=dev_symbols,sealed_symbols=sealed,
-                training_eligible=len(eligible),stable_candidates=len(stable),
+                training_eligible=len(eligible),training_gate_passed=len(all_eligible),
+                training_rejection_counts=training_rejection_counts,
+                training_diagnostics=[diagnostic_row(r) for r in nearest],
+                neighborhood_diagnostics=[diagnostic_row(r) for r in reviewed],
+                validation_diagnostics=[diagnostic_row(r) for r in val_rows],
+                stable_candidates=len(stable),
                 validation_reviewed=len(val_rows),validation_rejection_counts=rejection_counts,minimum_training_trades=_MIN_TRAIN_TRADES,
                 minimum_validation_trades=_MIN_VALIDATION_TRADES)
     rows=[]

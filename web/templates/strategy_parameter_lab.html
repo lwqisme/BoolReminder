@@ -8469,18 +8469,60 @@
             const status = rpt.status === 'holdout_pass' ? '已通过所设样本外门槛（不保证未来）' : rpt.status === 'holdout_fail' ? '⚠️ 样本外失败，不推荐此候选' : '⚠️ 无合格候选，不输出拟合赢家';
             const b=result.best;
             const labels={drawdown_threshold_pct:'回撤阈值%',entry_mode:'入场模式',stage1_days:'S1持有天数',stage1_profit:'S1涨幅%',stage1_sell:'S1卖仓%',stage2_days:'S2持有天数',stage2_profit:'S2涨幅%',stage2_sell:'S2卖仓%',position_pct:'仓位%',cooldown_days:'冷却天数'};
-            const params=b ? '<table class="mini-table">'+Object.keys(labels).map(k=>'<tr><td>'+labels[k]+'</td><td>'+escapeHtml(String(b[k]))+'</td></tr>').join('')+'</table>' : '';
-            let html='<h3>'+status+'</h3><p>随机粗网格候选 '+Number(result.total_evaluated)+'；含邻域的训练评估 '+Number(result.diagnostics.training_evaluations_including_neighbors)+'；训练入围 '+Number(rpt.training_eligible)+'；邻域稳定 '+Number(rpt.stable_candidates)+'；验证检查 '+Number(rpt.validation_reviewed)+'。固定 seed '+Number(cfg.seed)+'。</p><p>验证拒绝原因（可重叠）：交易不足 '+Number(rpt.validation_rejection_counts.insufficient_trades)+'；超回撤 '+Number(rpt.validation_rejection_counts.drawdown)+'；风险调整分数不为正 '+Number(rpt.validation_rejection_counts.nonpositive_score)+'。</p>'+
+            const paramsTable = p => '<table class="mini-table">'+Object.keys(labels).map(k=>'<tr><td>'+labels[k]+'</td><td>'+escapeHtml(String(p[k] ?? '—'))+'</td></tr>').join('')+'</table>';
+            const params=b ? paramsTable(b) : '';
+            const reasonLabels={insufficient_trades:'交易次数不足',drawdown:'超过回撤上限',nonpositive_score:'风险调整分数 ≤ 0'};
+            const score=n=>n == null ? '—' : Number(n).toFixed(4);
+            const countsText=c=>Object.keys(reasonLabels).map(k=>reasonLabels[k]+' '+Number(c?.[k] || 0)).join('；');
+            const trainFailure=r=>{
+                const reasons=(r.training_reasons || []).map(k=>reasonLabels[k] || k);
+                if(r.training_reasons?.includes('insufficient_trades')) {
+                    reasons[reasons.indexOf(reasonLabels.insufficient_trades)]+='（全段 '+Number(r.training.trade_count)+'/'+Number(rpt.minimum_training_trades)+'；各段 '+r.train_blocks.map(m=>Number(m.trade_count)).join(' / ')+'）';
+                }
+                return reasons.join('；') || '训练门槛通过';
+            };
+            const valFailure=r=>{
+                const v=r.validation;
+                if(!v) return '未检查';
+                if(v.passed) return '通过';
+                const reasons=[];
+                if(v.trade_count<rpt.minimum_validation_trades) reasons.push(reasonLabels.insufficient_trades+'（'+v.trade_count+'/'+rpt.minimum_validation_trades+'）');
+                if(v.max_drawdown_pct>cfg.max_drawdown_limit) reasons.push(reasonLabels.drawdown);
+                if(v.score<=0) reasons.push(reasonLabels.nonpositive_score);
+                return reasons.join('；');
+            };
+            const diagnosticsTable=(rows,stage)=>!rows?.length ? '' :
+                '<div style="overflow-x:auto"><table class="mini-table"><thead><tr><th>候选</th><th>训练收益</th><th>训练最差回撤</th><th>训练交易数（分段）</th><th>训练分数</th>'+
+                (stage==='validation'?'<th>验证收益 / 回撤 / 交易 / 分数</th>':stage==='neighbor'?'<th>邻域通过率 / 中位分数</th>':'')+
+                '<th>诊断结论</th></tr></thead><tbody>'+rows.map((r,i)=>{
+                    const m=r.training, v=r.validation;
+                    const verdict=stage==='validation'?valFailure(r):stage==='neighbor'?(r.stable?'邻域稳定':'邻域不稳定'):trainFailure(r);
+                    const cells=stage==='validation'?'<td>'+pct(v.total_roi)+' / '+pct(v.max_drawdown_pct)+' / '+Number(v.trade_count)+' / '+score(v.score)+'</td>':stage==='neighbor'?'<td>'+pct(r.neighbor_pass_fraction*100)+' / '+score(r.neighbor_median_score)+'</td>':'';
+                    const blocks=r.train_blocks.map((m,j)=>item('训练 '+(j+1),m,m)).join('');
+                    return '<tr><td><details><summary>#'+(i+1)+' 参数</summary>'+paramsTable(r.params)+'<table class="mini-table"><thead><tr><th>窗口</th><th>日期</th><th>收益</th><th>回撤</th><th>交易</th></tr></thead>'+blocks+'</table></details></td><td>'+pct(m.total_roi)+'</td><td>'+pct(r.train_worst_drawdown)+'</td><td>'+Number(m.trade_count)+'（'+r.train_blocks.map(m=>Number(m.trade_count)).join(' / ')+'）</td><td>'+score(r.train_score)+'</td>'+cells+'<td>'+escapeHtml(verdict)+'</td></tr>';
+                }).join('')+'</tbody></table></div>';
+            let html='<h3>'+status+'</h3><p>随机粗网格候选 '+Number(result.total_evaluated)+'；含邻域的训练评估 '+Number(result.diagnostics.training_evaluations_including_neighbors)+'；训练入围 '+Number(rpt.training_eligible)+'；邻域稳定 '+Number(rpt.stable_candidates)+'；验证检查 '+Number(rpt.validation_reviewed)+'。固定 seed '+Number(cfg.seed)+'。</p><p>'+(rpt.validation_reviewed?'验证拒绝原因（可重叠）：'+countsText(rpt.validation_rejection_counts):'未进入验证阶段，因此没有验证拒绝统计')+'。</p>'+
+            '<p><strong>训练门槛通过 '+Number(rpt.training_gate_passed)+' / '+Number(result.total_evaluated)+'</strong>；训练淘汰原因（可重叠）：'+countsText(rpt.training_rejection_counts)+'。</p>'+
             '<p>训练标的：'+escapeHtml(rpt.development_symbols.join(', '))+'<br>未见标的：'+escapeHtml(rpt.sealed_symbols.join(', ') || '不足4只，未设独立标的留出')+'</p>'+
-            '<table class="mini-table"><thead><tr><th>窗口</th><th>日期</th><th>收益</th><th>回撤</th><th>交易数</th></tr></thead><tbody>'+
+            (b ? '<table class="mini-table"><thead><tr><th>窗口</th><th>日期</th><th>收益</th><th>回撤</th><th>交易数</th></tr></thead><tbody>'+
             rpt.training_windows.map((w,i)=>item('训练 '+(i+1),b && b.train_blocks[i],w)).join('')+
             item('验证（仅门槛）',b && b.validation,rpt.validation_window)+item('冻结后时间留出'+(rpt.holdout_evaluated ? (rpt.holdout.passed?'（通过）':'（失败）') : ''),rpt.holdout,rpt.holdout_window)+
-            (rpt.sealed_symbols.length?item('冻结后未见标的'+(rpt.unseen_symbol_holdout ? (rpt.unseen_symbol_holdout.passed?'（通过）':'（失败）') : ''),rpt.unseen_symbol_holdout,rpt.holdout_window):'')+'</tbody></table>'+
+            (rpt.sealed_symbols.length?item('冻结后未见标的'+(rpt.unseen_symbol_holdout ? (rpt.unseen_symbol_holdout.passed?'（通过）':'（失败）') : ''),rpt.unseen_symbol_holdout,rpt.holdout_window):'')+'</tbody></table>' : '<p>训练窗口：'+rpt.training_windows.map(windowText).join('；')+'<br>验证窗口：'+windowText(rpt.validation_window)+'<br>预留时间窗口：'+windowText(rpt.holdout_window)+'</p>')+
             '<p>门槛：训练至少 '+Number(rpt.minimum_training_trades)+' 笔、每段至少一笔；验证及时间留出至少 '+Number(rpt.minimum_validation_trades)+' 笔；回撤上限 '+pct(cfg.max_drawdown_limit)+'；单边成本 '+Number(cfg.cost_bps)+' bps。日期/标的/参数若在看过留出后再改，留出即不再独立。BS 固定 IV 代理，不是真实期权历史报价。</p>';
+            if(!b) {
+                const blocked=rpt.training_gate_passed===0?'全部候选在训练门槛淘汰':rpt.stable_candidates===0?'训练入围候选均未通过邻域稳定性': '稳定候选均未通过验证门槛';
+                html+='<p><strong>停止阶段：'+blocked+'。最终留出未运行。</strong></p>';
+            }
             if(b) html+='<p>冻结参数（邻域通过率 '+pct(b.neighbor_pass_fraction*100)+'）：</p>'+params;
             if(rpt.holdout_evaluated) html+='<div id="leapsV3HoldoutNav" style="width:100%;height:240px;"></div>';
             document.getElementById('leapsGaBest').innerHTML=html;
-            document.getElementById('leapsGaPopulation').innerHTML='<p>V3 不展示样本外排行榜，也不支持存为实时预设。</p>';
+            document.getElementById('leapsGaPopulation').innerHTML=
+                '<h3>训练诊断（非推荐策略）</h3>'+
+                '<p>最接近训练门槛的 5 组参数：先按未通过门槛数量，再按原训练适应度排列。点击参数可展开；这些候选不是经验证的赢家。</p>'+
+                diagnosticsTable(rpt.training_diagnostics,'training')+
+                (rpt.neighborhood_diagnostics?.length?'<h3>邻域检查（训练数据）</h3>'+diagnosticsTable(rpt.neighborhood_diagnostics,'neighbor'):'')+
+                (rpt.validation_diagnostics?.length?'<h3>验证检查（实际检查顺序，不按验证收益排名）</h3>'+diagnosticsTable(rpt.validation_diagnostics,'validation'):'')+
+                '<p>V3 不展示样本外排行榜，也不支持存为实时预设。未通过的候选只用于诊断，不建议依据诊断反复调整留出窗口或门槛。</p>';
             if(rpt.holdout_evaluated && rpt.holdout.nav_curve.length) Plotly.newPlot('leapsV3HoldoutNav',[{x:rpt.holdout.nav_curve.map(p=>p[0]),y:rpt.holdout.nav_curve.map(p=>p[1]),name:'唯一冻结候选 · 样本外净值',mode:'lines'}],{margin:{l:60,r:15,t:10,b:30},yaxis:{title:'净值 $'}},{responsive:true,displayModeBar:false});
             window._leapsGaBest=null; window._leapsGaPop=[]; window._leapsGaConfig=cfg;
         }
