@@ -10590,10 +10590,10 @@ def api_strategy_lab_parameter_lab_leaps_ga_evolve():
         )
 
         engine_version = str(payload.get("engine_version") or "v1")
-        if engine_version not in {"v1", "v2"}:
+        if engine_version not in {"v1", "v2", "v3"}:
             return _json_error("未知 LEAPS GA 引擎", 400)
-        if engine_version == "v2" and ga_config.capital_mode != "fixed":
-            return _json_error("LEAPS GA V2 实验版只支持固定仓位", 400)
+        if engine_version in {"v2", "v3"} and ga_config.capital_mode != "fixed":
+            return _json_error("LEAPS GA 实验版只支持固定仓位", 400)
 
         # Filter out option contract codes (OCC format: TICKER+YYMMDD+C/P+STRIKE*1000)
         import re as _re
@@ -10643,6 +10643,11 @@ def api_strategy_lab_parameter_lab_leaps_ga_evolve():
                 "failed_symbols": failed_symbols,
             })
 
+        # Do not silently change V3's declared universe on a partial fetch:
+        # that would change which symbols are sealed and compromise comparison.
+        if engine_version == "v3" and failed_symbols:
+            return _json_error("V3 标的行情不完整，拒绝重新划分留出: " + ", ".join(failed_symbols), 400)
+
         # Run evolution
         _parameter_lab_log(
             "leaps_ga_evolve_start",
@@ -10666,6 +10671,15 @@ def api_strategy_lab_parameter_lab_leaps_ga_evolve():
                 robust_folds=int(payload.get("robust_folds", 3)),
                 max_drawdown_limit=(float(payload["max_drawdown_limit"])
                                     if payload.get("max_drawdown_limit") is not None else None),
+            )
+        elif engine_version == "v3":
+            from drawdown.leaps_option_ga_v3 import evolve_leaps_parameters_v3
+            result = evolve_leaps_parameters_v3(
+                price_series_by_symbol, ga_config, param_ranges,
+                min_entry_date=start_date, end_date=end_date,
+                risk_penalty=float(payload.get("risk_penalty", 2.0)),
+                cost_bps=float(payload.get("cost_bps", 100.0)),
+                max_drawdown_limit=float(payload.get("max_drawdown_limit", 40.0)),
             )
         else:
             result = evolve_leaps_parameters(price_series_by_symbol, ga_config, param_ranges, min_entry_date=start_date)
@@ -10691,7 +10705,7 @@ def api_strategy_lab_parameter_lab_leaps_ga_evolve():
             **({"price_series_by_symbol": {
                 symbol: [[d.isoformat(), p] for d, p in pts]
                 for symbol, pts in price_series_by_symbol.items()
-            }} if engine_version == "v2" else {}),
+            }} if engine_version in {"v2", "v3"} else {}),
         })
 
     except ValueError as exc:

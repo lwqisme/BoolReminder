@@ -405,6 +405,7 @@
                         <label style="font-size:12px;"><input type="radio" name="leapsGaEngine" value="worker" checked onchange="saveLeapsGaEngine()"> Worker</label>
                         <label style="font-size:12px;"><input type="radio" name="leapsGaEngine" value="python" onchange="saveLeapsGaEngine()"> Python</label>
                         <label style="font-size:12px;"><input type="radio" name="leapsGaEngine" value="v2" onchange="saveLeapsGaEngine()"> V2 (实验)</label>
+                        <label style="font-size:12px;"><input type="radio" name="leapsGaEngine" value="v3" onchange="saveLeapsGaEngine()"> V3 (抗过拟合)</label>
                         <button id="leapsGaRunBtn" onclick="runLeapsGa()" class="primary">🚀 开始进化</button>
                         <span id="leapsGaStatus" style="color:var(--muted);font-size:13px;"></span>
                         <span id="leapsGaTimer" style="color:var(--muted);font-size:12px;font-family:var(--mono);"></span>
@@ -416,6 +417,12 @@
                         <label>单边成本 bps <input type="number" id="leapsV2Cost" min="0" max="500" step="5" value="0" style="width:60px;"></label>
                         <label>训练回撤上限% <input type="number" id="leapsV2DD" min="1" max="100" step="1" placeholder="不限" style="width:60px;"></label>
                         <label>搜索 <select id="leapsV2Search"><option value="islands">分层 GA</option><option value="random">随机对照</option></select></label>
+                    </div>
+                    <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:6px;font-size:11px;color:var(--muted);">
+                        <span>仅 V3：55% 训练 / 20% 验证 / 25% 留出，最多 450 候选</span>
+                        <label>回撤惩罚 <input type="number" id="leapsV3Risk" min="0" max="10" step="0.5" value="2" style="width:52px;"></label>
+                        <label>单边成本 bps <input type="number" id="leapsV3Cost" min="0" max="500" step="5" value="100" style="width:60px;"></label>
+                        <label>回撤上限% <input type="number" id="leapsV3DD" min="1" max="100" value="40" style="width:60px;"></label>
                     </div>
                 </div>
                 <div id="leapsGaResults" style="display:none;">
@@ -8341,8 +8348,9 @@
                 var selectedEngine = document.querySelector('input[name="leapsGaEngine"]:checked').value;
                 var useWorker = selectedEngine === 'worker';
                 var useV2 = selectedEngine === 'v2';
+                var useV3 = selectedEngine === 'v3';
                 window._leapsGaFullPrices = null;
-                if (useV2 && capitalMode !== 'fixed') throw new Error('V2 实验版仅支持固定仓位');
+                if ((useV2 || useV3) && capitalMode !== 'fixed') throw new Error('实验版仅支持固定仓位');
 
                 if (useWorker) {
                 statusEl.textContent = '获取价格数据...';
@@ -8406,13 +8414,14 @@
 
                 } else {
                     // Python backend mode
-                    statusEl.textContent = useV2 ? 'V2 实验引擎计算中...' : '服务端计算中...';
+                    statusEl.textContent = useV3 ? 'V3 训练及独立验证中...' : useV2 ? 'V2 实验引擎计算中...' : '服务端计算中...';
                     var resp2 = await fetch('/api/strategy-lab/parameter-lab/leaps-ga-evolve', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({
                             run_id: 'leaps-ga-py-' + Date.now(),
-                            engine_version: useV2 ? 'v2' : 'v1',
+                            engine_version: useV3 ? 'v3' : useV2 ? 'v2' : 'v1',
+                            ...(useV3 ? {risk_penalty: Number(document.getElementById('leapsV3Risk').value), cost_bps: Number(document.getElementById('leapsV3Cost').value), max_drawdown_limit: Number(document.getElementById('leapsV3DD').value)} : {}),
                             ...(useV2 ? {
                                 robust_folds: Number(document.getElementById('leapsV2Folds').value),
                                 risk_penalty: Number(document.getElementById('leapsV2Risk').value),
@@ -8438,7 +8447,7 @@
                     clearInterval(leapsGaTimerInterval);
                     window._leapsGaFullPrices = data2.price_series_by_symbol || null;
                     renderLeapsGaResults(data2.result);
-                    statusEl.textContent = useV2 ? '✅ 完成 (V2 实验)' : '✅ 完成 (Python)';
+                    statusEl.textContent = useV3 ? '✅ 完成 (V3 抗过拟合)' : useV2 ? '✅ 完成 (V2 实验)' : '✅ 完成 (Python)';
                     btn.disabled = false; btn.textContent = '🚀 开始进化'; leapsGaRunning = false;
                 }
 
@@ -8449,7 +8458,35 @@
             }
         };
 
+        function renderLeapsV3Results(result) {
+            const rpt = result.v3_report, cfg = result.config;
+            const pct = n => n == null ? '—' : Number(n).toFixed(2)+'%';
+            const windowText = w => escapeHtml(w.start)+' 至 '+escapeHtml(w.end);
+            const item = (title, m, w) => '<tr><td>'+title+'</td><td>'+windowText(w)+'</td><td>'+pct(m && m.total_roi)+'</td><td>'+pct(m && m.max_drawdown_pct)+'</td><td>'+(m ? Number(m.trade_count) : '—')+'</td></tr>';
+            document.getElementById('leapsGaResults').style.display = 'block';
+            const chart=document.getElementById('leapsGaChart');
+            if(result.snapshots.length) Plotly.newPlot(chart, [{x:result.snapshots.map(x=>x.generation),y:result.snapshots.map(x=>x.best_fitness),name:'仅训练适应度',mode:'lines+markers'}],{margin:{l:50,r:15,t:10,b:30},xaxis:{title:'批次'}},{responsive:true,displayModeBar:false});
+            const status = rpt.status === 'holdout_pass' ? '已通过所设样本外门槛（不保证未来）' : rpt.status === 'holdout_fail' ? '⚠️ 样本外失败，不推荐此候选' : '⚠️ 无合格候选，不输出拟合赢家';
+            const b=result.best;
+            const labels={drawdown_threshold_pct:'回撤阈值%',entry_mode:'入场模式',stage1_days:'S1持有天数',stage1_profit:'S1涨幅%',stage1_sell:'S1卖仓%',stage2_days:'S2持有天数',stage2_profit:'S2涨幅%',stage2_sell:'S2卖仓%',position_pct:'仓位%',cooldown_days:'冷却天数'};
+            const params=b ? '<table class="mini-table">'+Object.keys(labels).map(k=>'<tr><td>'+labels[k]+'</td><td>'+escapeHtml(String(b[k]))+'</td></tr>').join('')+'</table>' : '';
+            let html='<h3>'+status+'</h3><p>随机粗网格候选 '+Number(result.total_evaluated)+'；含邻域的训练评估 '+Number(result.diagnostics.training_evaluations_including_neighbors)+'；训练入围 '+Number(rpt.training_eligible)+'；邻域稳定 '+Number(rpt.stable_candidates)+'；验证检查 '+Number(rpt.validation_reviewed)+'。固定 seed '+Number(cfg.seed)+'。</p><p>验证拒绝原因（可重叠）：交易不足 '+Number(rpt.validation_rejection_counts.insufficient_trades)+'；超回撤 '+Number(rpt.validation_rejection_counts.drawdown)+'；风险调整分数不为正 '+Number(rpt.validation_rejection_counts.nonpositive_score)+'。</p>'+
+            '<p>训练标的：'+escapeHtml(rpt.development_symbols.join(', '))+'<br>未见标的：'+escapeHtml(rpt.sealed_symbols.join(', ') || '不足4只，未设独立标的留出')+'</p>'+
+            '<table class="mini-table"><thead><tr><th>窗口</th><th>日期</th><th>收益</th><th>回撤</th><th>交易数</th></tr></thead><tbody>'+
+            rpt.training_windows.map((w,i)=>item('训练 '+(i+1),b && b.train_blocks[i],w)).join('')+
+            item('验证（仅门槛）',b && b.validation,rpt.validation_window)+item('冻结后时间留出'+(rpt.holdout_evaluated ? (rpt.holdout.passed?'（通过）':'（失败）') : ''),rpt.holdout,rpt.holdout_window)+
+            (rpt.sealed_symbols.length?item('冻结后未见标的'+(rpt.unseen_symbol_holdout ? (rpt.unseen_symbol_holdout.passed?'（通过）':'（失败）') : ''),rpt.unseen_symbol_holdout,rpt.holdout_window):'')+'</tbody></table>'+
+            '<p>门槛：训练至少 '+Number(rpt.minimum_training_trades)+' 笔、每段至少一笔；验证及时间留出至少 '+Number(rpt.minimum_validation_trades)+' 笔；回撤上限 '+pct(cfg.max_drawdown_limit)+'；单边成本 '+Number(cfg.cost_bps)+' bps。日期/标的/参数若在看过留出后再改，留出即不再独立。BS 固定 IV 代理，不是真实期权历史报价。</p>';
+            if(b) html+='<p>冻结参数（邻域通过率 '+pct(b.neighbor_pass_fraction*100)+'）：</p>'+params;
+            if(rpt.holdout_evaluated) html+='<div id="leapsV3HoldoutNav" style="width:100%;height:240px;"></div>';
+            document.getElementById('leapsGaBest').innerHTML=html;
+            document.getElementById('leapsGaPopulation').innerHTML='<p>V3 不展示样本外排行榜，也不支持存为实时预设。</p>';
+            if(rpt.holdout_evaluated && rpt.holdout.nav_curve.length) Plotly.newPlot('leapsV3HoldoutNav',[{x:rpt.holdout.nav_curve.map(p=>p[0]),y:rpt.holdout.nav_curve.map(p=>p[1]),name:'唯一冻结候选 · 样本外净值',mode:'lines'}],{margin:{l:60,r:15,t:10,b:30},yaxis:{title:'净值 $'}},{responsive:true,displayModeBar:false});
+            window._leapsGaBest=null; window._leapsGaPop=[]; window._leapsGaConfig=cfg;
+        }
+
         function renderLeapsGaResults(result, elapsedMs) {
+            if (result.config && result.config.engine_version === 'v3') {renderLeapsV3Results(result); return;}
             var resultsDiv = document.getElementById('leapsGaResults');
             resultsDiv.style.display = 'block';
 
@@ -8834,7 +8871,7 @@
             await _doSaveLeapsPreset(best);
         };
         async function _doSaveLeapsPreset(row) {
-            if (window._leapsGaConfig && window._leapsGaConfig.engine_version === 'v2') {
+            if (window._leapsGaConfig && ['v2','v3'].includes(window._leapsGaConfig.engine_version)) {
                 alert('V2 实验参数暂不可用于实时预设'); return;
             }
             var defaultName = 'LEAPS ' + (row.entry_mode || '') +
