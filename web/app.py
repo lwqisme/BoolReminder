@@ -8973,8 +8973,14 @@ def strategy_lab_page():
 @app.route('/strategy-lab/parameter-lab')
 def strategy_parameter_lab_page():
     """策略参数全量实验室。"""
+    from drawdown.leaps_ga_sessions import last_complete_session
+    static_dir = Path(__file__).parent / "static"
+    v4_assets = (static_dir / "leaps_ga_v4.js").read_bytes() + (static_dir / "leaps_ga_v4.css").read_bytes()
     response = app.make_response(render_template(
         "strategy_parameter_lab.html",
+        leaps_preview=app.config.get("LEAPS_PREVIEW", False),
+        leaps_v4_last_session=last_complete_session().isoformat(),
+        leaps_v4_assets=hashlib.sha256(v4_assets).hexdigest()[:12],
         **_strategy_lab_page_context(),
     ))
     response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
@@ -10559,6 +10565,8 @@ def api_strategy_lab_parameter_lab_leaps_ga_evolve():
     )
 
     payload = request.get_json(silent=True) or {}
+    if not isinstance(payload, dict):
+        return _json_error("请求应为 JSON 对象", 400)
     started = time.perf_counter()
     run_id = str(payload.get("run_id") or "").strip()
 
@@ -10590,14 +10598,36 @@ def api_strategy_lab_parameter_lab_leaps_ga_evolve():
         )
 
         engine_version = str(payload.get("engine_version") or "v1")
-        if engine_version not in {"v1", "v2", "v3"}:
+        if engine_version not in {"v1", "v2", "v3", "v4"}:
             return _json_error("未知 LEAPS GA 引擎", 400)
-        if engine_version in {"v2", "v3"} and ga_config.capital_mode != "fixed":
+        if engine_version in {"v2", "v3", "v4"} and ga_config.capital_mode != "fixed":
             return _json_error("LEAPS GA 实验版只支持固定仓位", 400)
 
         # Filter out option contract codes (OCC format: TICKER+YYMMDD+C/P+STRIKE*1000)
         import re as _re
         _OCC_RE = _re.compile(r'^[A-Z]+\d{6}[CP]\d{8}(?:\.US)?$')
+        if engine_version == "v4":
+            from drawdown.leaps_ga_sessions import last_complete_session, NY
+            complete_through = last_complete_session()
+            if end_date > datetime.now(NY).date() + timedelta(days=1) or start_date > complete_through:
+                return _json_error("V4 请使用已有行情的日期，不能用未来区间做回放", 400)
+            if start_date.year < 1970 or not 7 <= (end_date - start_date).days <= 365 * 30:
+                return _json_error("V4 需要至少 8 个日历日，最长 30 年。建议从 2018 年开始。", 400)
+            if len(symbols) > 25 or any(not isinstance(s, str) or not s.strip() for s in raw_symbols):
+                return _json_error("V4 需要 1 至 25 个美股代码", 400)
+            symbols = [normalize_longbridge_symbol(s) for s in symbols]
+            invalid = [s for s in symbols if not _re.fullmatch(r"[A-Z][A-Z0-9.\-]{0,18}\.US", s)
+                       or _OCC_RE.match(s)]
+            if invalid:
+                return _json_error("V4 仅回放美股正股和 ETF，请取消勾选 " + ", ".join(invalid), 400)
+            if len(set(symbols)) != len(symbols):
+                return _json_error("V4 标的重复，请检查带 .US 和不带后缀的代码", 400)
+            if not isinstance(payload.get("guarded", True), bool):
+                return _json_error("V4 防守开关必须为布尔值", 400)
+            if any(payload.get(k) == 0 for k in ("population_size", "generations", "total_capital")):
+                return _json_error("种群、代数及初始资金须大于零", 400)
+            if payload.get("param_ranges") is not None and not isinstance(payload["param_ranges"], dict):
+                return _json_error("V4 参数范围无效", 400)
         stock_symbols = [s for s in symbols if not _OCC_RE.match(s)]
         skipped_option_symbols = [s for s in symbols if _OCC_RE.match(s)]
 
@@ -10645,8 +10675,8 @@ def api_strategy_lab_parameter_lab_leaps_ga_evolve():
 
         # Do not silently change V3's declared universe on a partial fetch:
         # that would change which symbols are sealed and compromise comparison.
-        if engine_version == "v3" and failed_symbols:
-            return _json_error("V3 标的行情不完整，拒绝重新划分留出: " + ", ".join(failed_symbols), 400)
+        if engine_version in {"v3", "v4"} and failed_symbols:
+            return _json_error(engine_version.upper() + " 标的行情不完整，拒绝重新划分留出: " + ", ".join(failed_symbols), 400)
 
         # Run evolution
         _parameter_lab_log(
@@ -10671,6 +10701,15 @@ def api_strategy_lab_parameter_lab_leaps_ga_evolve():
                 robust_folds=int(payload.get("robust_folds", 3)),
                 max_drawdown_limit=(float(payload["max_drawdown_limit"])
                                     if payload.get("max_drawdown_limit") is not None else None),
+            )
+        elif engine_version == "v4":
+            from drawdown.leaps_option_ga_v4 import evolve_leaps_parameters_v4
+            result = evolve_leaps_parameters_v4(
+                price_series_by_symbol, ga_config, param_ranges,
+                min_entry_date=start_date, end_date=end_date, complete_through=complete_through,
+                cost_bps=float(payload.get("cost_bps", 100.0)),
+                max_drawdown_limit=float(payload.get("max_drawdown_limit", 40.0)),
+                guarded=payload.get("guarded", True),
             )
         elif engine_version == "v3":
             from drawdown.leaps_option_ga_v3 import evolve_leaps_parameters_v3

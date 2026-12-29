@@ -3,18 +3,35 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Parameter Lab - Strategy Lab</title>
+    <title>{{ '拟哥 · LEAPS 滚动验证' if leaps_preview else 'Parameter Lab - Strategy Lab' }}</title>
+    {% if leaps_preview %}
+    <link rel="icon" href="data:,">
+    <script>
+        // Keep the existing preview namespace. No preset or production preference is shared.
+        for (const name of ['getItem','setItem','removeItem']) {
+            const original = Storage.prototype[name];
+            Storage.prototype[name] = function(key, ...args) {
+                return original.call(this, this === window.localStorage ? 'leapsV2Preview:' + key : key, ...args);
+            };
+        }
+    </script>
+    {% endif %}
     <link rel="stylesheet" href="/static/parameter_lab.css?v={{ parameter_lab_css_version }}">
-    <!-- All styles in parameter_lab.css — no inline <style> duplication -->
+    <link rel="stylesheet" href="/static/leaps_ga_v4.css?v={{ leaps_v4_assets }}">
 </head>
-<body>
+<body{% if leaps_preview %} data-leaps-preview="1"{% endif %}>
     <div class="shell">
 
         <main class="main">
             <div class="topbar">
                 <div class="title">
+                    {% if leaps_preview %}
+                    <h1>拟哥 <span>LEAPS 实验室</span></h1>
+                    <p>用过去的股价模拟期权买卖，不会真的下单。</p>
+                    {% else %}
                     <h1>参数实验室</h1>
                     <p>Strategy + params full lab</p>
+                    {% endif %}
                 </div>
                 <div class="actions">
                     <a href="/strategy-lab">主实验室</a>
@@ -330,23 +347,40 @@
             <!-- ── Tab: LEAPS GA ──────────────────────────────────── -->
             <div class="main-tab-panel" id="tabLeapsGa">
             <div class="panel" id="leapsGaMainPanel" style="margin-top:18px;">
-                <div class="panel-head"><h2>🧬 LEAPS GA 进化</h2></div>
+                <div class="panel-head leaps-heading">
+                    <h2>模拟买卖</h2>
+                    <div class="leaps-engines" role="radiogroup" aria-label="选择引擎">
+                        <label><input type="radio" name="leapsGaEngine" value="v4" {% if leaps_preview %}checked{% endif %} onchange="saveLeapsGaEngine()">V4 滚动验证</label>
+                        <label><input type="radio" name="leapsGaEngine" value="v3" onchange="saveLeapsGaEngine()">V3</label>
+                        <label><input type="radio" name="leapsGaEngine" value="v2" onchange="saveLeapsGaEngine()">V2</label>
+                        <label><input type="radio" name="leapsGaEngine" value="python" onchange="saveLeapsGaEngine()">V1 Python</label>
+                        <label><input type="radio" name="leapsGaEngine" value="worker" {% if not leaps_preview %}checked{% endif %} onchange="saveLeapsGaEngine()">V1 Worker</label>
+                    </div>
+                </div>
                 <div class="panel-body">
                     <div style="margin-bottom:8px;">
-                        <div style="display:flex;align-items:center;gap:8px;margin-bottom:4px;">
-                            <span style="font-weight:600;font-size:13px;">标的</span>
-                            <button type="button" onclick="symbolPickerToggleAll('leapsGaSymbolsGrid', null)" style="font-size:11px;padding:1px 6px;">全选/取消</button>
+                        <div class="leaps-universe">
+                            <strong>选股票</strong>
+                            <span id="leapsV4UniverseHint"></span>
+                            <button type="button" class="v4-only" id="leapsV4Sample">重选四只美股</button>
+                            <button type="button" class="v4-only" id="leapsV4Dates">从 2018 年开始</button>
                         </div>
                         <div id="leapsGaSymbolsGrid"></div>
                     </div>
-                    <div class="field-grid">
+                    <div class="field-grid leaps-fields">
                         <label>开始日期
-                            <input id="leapsGaStart" type="date" value="2024-01-01">
+                            <input id="leapsGaStart" type="date" value="{{ '2018-01-01' if leaps_preview else '2024-01-01' }}">
                         </label>
                         <label>结束日期
-                            <input id="leapsGaEnd" type="date" value="2025-06-01">
+                            <input id="leapsGaEnd" type="date" data-last="{{ leaps_v4_last_session }}" value="{{ leaps_v4_last_session if leaps_preview else '2025-06-01' }}">
                         </label>
-                        <label>种群大小
+                        <label>本金（美元）<input id="leapsGaTotalCapital" type="number" min="1" step="any" value="10000"></label>
+                    </div>
+                    <div id="leapsV4Hint" role="status" class="v4-only"></div>
+                    <details id="leapsAdvanced">
+                        <summary>更多设置</summary>
+                        <div class="field-grid leaps-fields">
+                        <label>每轮测试组数
                             <input id="leapsGaPopSize" type="number" min="5" max="200" step="5" value="30">
                         </label>
                         <label>进化代数
@@ -358,12 +392,23 @@
                         <label>交叉率
                             <input id="leapsGaCrossoverRate" type="number" min="0.5" max="1.0" step="0.01" value="0.80">
                         </label>
-                        <label>随机种子 (空=随机)
+                        <label>随机种子
                             <input id="leapsGaSeed" type="number" step="1" placeholder="空=随机" style="width:100px;">
                         </label>
                     </div>
-                    <details style="margin-top:8px;">
-                        <summary style="cursor:pointer;font-weight:900;font-size:12px;">参数范围 (留空=默认)</summary>
+                    <div class="v4-only leaps-fields leaps-policy">
+                        <label>仓位规则
+                            <select id="leapsV4Guard">
+                                <option value="on">V4.1 限制重复买入</option>
+                                <option value="off">V4.0 允许重复买入</option>
+                            </select>
+                        </label>
+                        <label>单边成本（100 代表 1%）<input id="leapsV4Cost" type="number" min="0" max="500" value="100"></label>
+                        <label>最多允许回落（%）<input id="leapsV4DD" type="number" min="0.1" step="0.1" max="100" value="40"></label>
+                        <div class="leaps-policy-copy" id="leapsV4Policy"></div>
+                    </div>
+                    <details class="leaps-ranges" style="margin-top:8px;">
+                        <summary style="cursor:pointer;font-weight:900;font-size:12px;">参数范围（留空使用默认值）</summary>
                         <div class="field-grid" style="margin-top:6px;">
                             <label>回撤阈值% 范围
                                 <span style="display:flex;gap:4px;"><input id="leapsGaRangeDD_min" type="number" step="5" placeholder="10" style="width:56px;"><input id="leapsGaRangeDD_max" type="number" step="5" placeholder="30" style="width:56px;"></span>
@@ -394,23 +439,18 @@
                             </label>
                         </div>
                     </details>
-                    <div style="margin-top:10px;display:flex;gap:8px;align-items:center;">
-                        <span style="font-size:12px;color:var(--muted);">资金模式:</span>
+                    <div class="leaps-capital">
+                        <span>资金模式</span>
                         <label style="font-size:12px;"><input type="radio" name="leapsGaCapitalMode" value="fixed" checked onchange="saveLeapsGaCapitalMode()"> 固定仓位</label>
                         <label style="font-size:12px;"><input type="radio" name="leapsGaCapitalMode" value="unlimited" onchange="saveLeapsGaCapitalMode()"> 无限资金</label>
-                        <label style="font-size:12px;">总仓位 USD <input id="leapsGaTotalCapital" type="number" step="1000" value="10000" style="width:80px;"></label>
                     </div>
-                    <div style="margin-top:8px;display:flex;gap:8px;align-items:center;">
-                        <span style="font-size:12px;color:var(--muted);">引擎:</span>
-                        <label style="font-size:12px;"><input type="radio" name="leapsGaEngine" value="worker" checked onchange="saveLeapsGaEngine()"> Worker</label>
-                        <label style="font-size:12px;"><input type="radio" name="leapsGaEngine" value="python" onchange="saveLeapsGaEngine()"> Python</label>
-                        <label style="font-size:12px;"><input type="radio" name="leapsGaEngine" value="v2" onchange="saveLeapsGaEngine()"> V2 (实验)</label>
-                        <label style="font-size:12px;"><input type="radio" name="leapsGaEngine" value="v3" onchange="saveLeapsGaEngine()"> V3 (抗过拟合)</label>
+                    </details>
+                    <div class="leaps-actions">
                         <button id="leapsGaRunBtn" onclick="runLeapsGa()" class="primary">🚀 开始进化</button>
-                        <span id="leapsGaStatus" style="color:var(--muted);font-size:13px;"></span>
+                        <span id="leapsGaStatus" role="status" style="color:var(--muted);font-size:13px;"></span>
                         <span id="leapsGaTimer" style="color:var(--muted);font-size:12px;font-family:var(--mono);"></span>
                     </div>
-                    <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:6px;font-size:11px;color:var(--muted);">
+                    <div id="leapsOptionsV2" style="display:flex;gap:10px;flex-wrap:wrap;margin-top:6px;font-size:11px;color:var(--muted);">
                         <span>仅 V2:</span>
                         <label>分段数 <input type="number" id="leapsV2Folds" min="1" max="6" step="1" value="3" style="width:48px;"></label>
                         <label>回撤惩罚 <input type="number" id="leapsV2Risk" min="0" max="10" step="0.5" value="1" style="width:52px;"></label>
@@ -418,7 +458,7 @@
                         <label>训练回撤上限% <input type="number" id="leapsV2DD" min="1" max="100" step="1" placeholder="不限" style="width:60px;"></label>
                         <label>搜索 <select id="leapsV2Search"><option value="islands">分层 GA</option><option value="random">随机对照</option></select></label>
                     </div>
-                    <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:6px;font-size:11px;color:var(--muted);">
+                    <div id="leapsOptionsV3" style="display:flex;gap:10px;flex-wrap:wrap;margin-top:6px;font-size:11px;color:var(--muted);">
                         <span>仅 V3：55% 训练 / 20% 验证 / 25% 留出，最多 450 候选</span>
                         <label>回撤惩罚 <input type="number" id="leapsV3Risk" min="0" max="10" step="0.5" value="2" style="width:52px;"></label>
                         <label>单边成本 bps <input type="number" id="leapsV3Cost" min="0" max="500" step="5" value="100" style="width:60px;"></label>
@@ -709,6 +749,7 @@
     <div class="leaps-option-progress-float" id="leapsOptionProgressFloat" aria-live="polite"></div>
 
     <script src="/static/vendor/plotly-2.35.2.min.js"></script>
+    <script src="/static/leaps_ga_v4.js?v={{ leaps_v4_assets }}"></script>
     <script>
         // ── Tab Navigation & Mobile Drawer ───────────────────────────
         function switchMainTab(tabId) {
@@ -762,6 +803,7 @@
         // Restore last active tab on page load
         (function() {
             try {
+                if (document.body.dataset.leapsPreview) { switchMainTab('leaps-ga'); return; }
                 var saved = localStorage.getItem('parameterLabActiveTab');
                 if (saved && ['backtest', 'preset-signal', 'score-ga', 'leaps-ga'].includes(saved)) {
                     switchMainTab(saved);
@@ -5966,9 +6008,13 @@
                     // LEAPS GA fields
                     const leapsGa = {};
                     ['leapsGaStart','leapsGaEnd','leapsGaPopSize','leapsGaGenerations',
-                     'leapsGaMutationRate','leapsGaCrossoverRate','leapsGaSeed'].forEach(function(id) {
+                     'leapsGaMutationRate','leapsGaCrossoverRate','leapsGaSeed',
+                     'leapsV4Cost','leapsV4DD','leapsV4Guard','leapsV3Risk','leapsV3Cost','leapsV3DD',
+                     'leapsV2Risk','leapsV2Cost','leapsV2DD','leapsV2Search','leapsV2Folds'].forEach(function(id) {
                         var el = document.getElementById(id); if (el) leapsGa[id] = el.value;
                     });
+                    leapsGa.followLatest = document.getElementById('leapsGaEnd').dataset.follow === '1';
+                    leapsGa.v4DatesSaved = true;
                     // LEAPS GA symbols (checkboxes -> comma-separated)
                     leapsGa['leapsGaSymbols'] = (getLeapsGaSelectedSymbols() || []).join(',');
                     // LEAPS GA ranges
@@ -6119,7 +6165,8 @@
                 'leapsGaRangeS2S_min', 'leapsGaRangeS2S_max',
                 'leapsGaRangePos_min', 'leapsGaRangePos_max',
                 'leapsGaRangeCD_min', 'leapsGaRangeCD_max',
-                'leapsGaTotalCapital',
+                'leapsGaTotalCapital','leapsV4Cost','leapsV4DD','leapsV4Guard','leapsV3Risk','leapsV3Cost',
+                'leapsV3DD','leapsV2Risk','leapsV2Cost','leapsV2DD','leapsV2Folds','leapsV2Search',
             ];
             saveIds.forEach((id) => {
                 const el = document.getElementById(id);
@@ -8072,6 +8119,7 @@
         function saveLeapsGaEngine() {
             var val = document.querySelector('input[name="leapsGaEngine"]:checked').value;
             try { localStorage.setItem('leapsGaEngine', val); } catch(e) {}
+            LeapsV4.refresh();
         }
         function saveLeapsGaCapitalMode() {
             var val = document.querySelector('input[name="leapsGaCapitalMode"]:checked').value;
@@ -8123,6 +8171,7 @@
             var container = document.getElementById(containerId);
             if (!container) return;
             var symbols = _mergedSymbols();
+            if (opts.extraSymbols) symbols = Array.from(new Set(symbols.concat(opts.extraSymbols))).sort();
             var cbClass = opts.checkboxClass || 'symbol-picker-cb';
             var cols = opts.columns || 3;
             var maxH = opts.maxHeight || '200px';
@@ -8260,6 +8309,7 @@
             var hasSaved = Object.keys(initialChecked).length > 0;
             renderSymbolPicker('leapsGaSymbolsGrid', {
                 checkboxClass: 'leaps-ga-symbol-cb',
+                extraSymbols: document.body.dataset.leapsPreview ? LeapsV4.example.concat(Object.keys(initialChecked)) : [],
                 showSearch: true,
                 showManualInput: false,
                 showAllToggle: true,
@@ -8268,9 +8318,10 @@
                 initialChecked: hasSaved ? initialChecked : null,
                 onRender: function(container) {
                     if (!hasSaved) {
-                        // Default all checked
                         var cbs = container.querySelectorAll('.leaps-ga-symbol-cb');
-                        for (var i = 0; i < cbs.length; i++) { cbs[i].checked = true; }
+                        for (var i = 0; i < cbs.length; i++) {
+                            cbs[i].checked = !document.body.dataset.leapsPreview || LeapsV4.example.includes(cbs[i].value);
+                        }
                     }
                 },
                 onChange: function() { autoSaveParameterLabDefaults(); }
@@ -8282,6 +8333,7 @@
         window.getLeapsGaSelectedSymbols = function() {
             return getSelectedSymbolPickerSymbols('leapsGaSymbolsGrid', 'leaps-ga-symbol-cb');
         };
+        LeapsV4.init();
 
         function updateLeapsGaTimer() {
             var elapsed = Math.round((Date.now() - leapsGaTimerStart) / 100) / 10;
@@ -8349,8 +8401,15 @@
                 var useWorker = selectedEngine === 'worker';
                 var useV2 = selectedEngine === 'v2';
                 var useV3 = selectedEngine === 'v3';
+                var useV4 = selectedEngine === 'v4';
+                if (useV4) {
+                    LeapsV4.validate();
+                    window._leapsGaConfig = {engine_version:'v4'};
+                    window._leapsGaBest = null;
+                    window._leapsGaPop = [];
+                }
                 window._leapsGaFullPrices = null;
-                if ((useV2 || useV3) && capitalMode !== 'fixed') throw new Error('实验版仅支持固定仓位');
+                if ((useV2 || useV3 || useV4) && capitalMode !== 'fixed') throw new Error('实验版仅支持固定仓位');
 
                 if (useWorker) {
                 statusEl.textContent = '获取价格数据...';
@@ -8414,13 +8473,16 @@
 
                 } else {
                     // Python backend mode
-                    statusEl.textContent = useV3 ? 'V3 训练及独立验证中...' : useV2 ? 'V2 实验引擎计算中...' : '服务端计算中...';
+                    statusEl.textContent = useV4 ? '正在模拟买卖，请稍候…' : useV3 ? 'V3 训练及独立验证中...' : useV2 ? 'V2 实验引擎计算中...' : '服务端计算中...';
                     var resp2 = await fetch('/api/strategy-lab/parameter-lab/leaps-ga-evolve', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({
                             run_id: 'leaps-ga-py-' + Date.now(),
-                            engine_version: useV3 ? 'v3' : useV2 ? 'v2' : 'v1',
+                            engine_version: useV4 ? 'v4' : useV3 ? 'v3' : useV2 ? 'v2' : 'v1',
+                            ...(useV4 ? {guarded: document.getElementById('leapsV4Guard').value === 'on',
+                                cost_bps: Number(document.getElementById('leapsV4Cost').value),
+                                max_drawdown_limit: Number(document.getElementById('leapsV4DD').value)} : {}),
                             ...(useV3 ? {risk_penalty: Number(document.getElementById('leapsV3Risk').value), cost_bps: Number(document.getElementById('leapsV3Cost').value), max_drawdown_limit: Number(document.getElementById('leapsV3DD').value)} : {}),
                             ...(useV2 ? {
                                 robust_folds: Number(document.getElementById('leapsV2Folds').value),
@@ -8446,8 +8508,8 @@
                     if (!data2.success) throw new Error(data2.message || '服务端错误');
                     clearInterval(leapsGaTimerInterval);
                     window._leapsGaFullPrices = data2.price_series_by_symbol || null;
-                    renderLeapsGaResults(data2.result);
-                    statusEl.textContent = useV3 ? '✅ 完成 (V3 抗过拟合)' : useV2 ? '✅ 完成 (V2 实验)' : '✅ 完成 (Python)';
+                    renderLeapsGaResults(data2.result, data2.elapsed_ms);
+                    statusEl.textContent = useV4 ? '已完成 · ' + LeapsV4.status(data2.result.v4_report.status) : useV3 ? '✅ 完成 (V3 抗过拟合)' : useV2 ? '✅ 完成 (V2 实验)' : '✅ 完成 (Python)';
                     btn.disabled = false; btn.textContent = '🚀 开始进化'; leapsGaRunning = false;
                 }
 
@@ -8528,6 +8590,9 @@
         }
 
         function renderLeapsGaResults(result, elapsedMs) {
+            const isV4 = result.config && result.config.engine_version === 'v4';
+            document.getElementById('leapsGaChart').parentElement.hidden = !!isV4;
+            if (isV4) { LeapsV4.render(result, elapsedMs); return; }
             if (result.config && result.config.engine_version === 'v3') {renderLeapsV3Results(result); return;}
             var resultsDiv = document.getElementById('leapsGaResults');
             resultsDiv.style.display = 'block';
@@ -8913,8 +8978,8 @@
             await _doSaveLeapsPreset(best);
         };
         async function _doSaveLeapsPreset(row) {
-            if (window._leapsGaConfig && ['v2','v3'].includes(window._leapsGaConfig.engine_version)) {
-                alert('V2 实验参数暂不可用于实时预设'); return;
+            if (window._leapsGaConfig && ['v2','v3','v4'].includes(window._leapsGaConfig.engine_version)) {
+                alert('实验参数不可用于实时预设'); return;
             }
             var defaultName = 'LEAPS ' + (row.entry_mode || '') +
                 ' dd' + (row.drawdown_threshold_pct || '') +
