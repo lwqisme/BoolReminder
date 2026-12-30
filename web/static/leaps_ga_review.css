@@ -23,6 +23,10 @@
 }
 .lr-explorer :focus-visible, #leapsReviewMode .lr-switch label:focus-within { outline:2px solid #4387bc; outline-offset:2px; }
 .lr-explorer { scroll-margin-top:12px; min-width:0; font-variant-numeric:tabular-nums; }
+.lr-export { display:flex; align-items:center; flex-wrap:wrap; gap:6px 12px; font-size:12px; color:#4d657c; margin-top:14px; }
+.lr-explorer .lr-export button { border:1px solid #bed2e3; padding:7px 12px; font-size:13px; font-weight:620; color:#234f72; }
+.lr-explorer .lr-export button:hover { background:#f3f7fa; }
+.lr-explorer .lr-export button:disabled { opacity:.7; cursor:wait; }
 .lr-explorer .lr-workspace { padding-top:16px; }
 .lr-workspace>header .lr-switch [aria-pressed=true] { background:#0b6a5e; color:white; }
 .lr-explorer h3 { font-size:17px; line-height:1.4; }

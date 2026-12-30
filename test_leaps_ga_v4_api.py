@@ -197,6 +197,7 @@ class ApiTest(unittest.TestCase):
         self.assertIn('leapsV2Preview:', page)
         self.assertIn('leaps_ga_v4.js', page)
         self.assertLess(page.index('leaps_ga_favorites.js'), page.index('leaps_ga_v4.js'))
+        self.assertLess(page.index('leaps_ga_archive.js'), page.index('leaps_ga_review.js'))
         self.assertLess(page.index('leaps_ga_review.js'), page.index('leaps_ga_v4.js'))
         self.assertIn('leaps_ga_review.css', page)
         self.assertIn('id="leapsPickFirst"', page)

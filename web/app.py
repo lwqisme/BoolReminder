@@ -8977,7 +8977,7 @@ def strategy_parameter_lab_page():
     static_dir = Path(__file__).parent / "static"
     v4_assets = b"".join((static_dir / asset).read_bytes() for asset in
                          ("leaps_ga_v4.js", "leaps_ga_favorites.js", "leaps_ga_v4.css",
-                          "leaps_ga_review.js", "leaps_ga_review.css"))
+                          "leaps_ga_review.js", "leaps_ga_review.css", "leaps_ga_archive.js"))
     response = app.make_response(render_template(
         "strategy_parameter_lab.html",
         leaps_preview=app.config.get("LEAPS_PREVIEW", False),

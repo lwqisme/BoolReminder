@@ -77,6 +77,7 @@ const LeapsReview = (() => {
         stage.benchmark=out.benchmark;
         stage.coverage=out.coverage;
         stage.hash=out.data_hash;
+        stage.comparison=out;
         stage.locked=true;
         if (!stage.results[stage.train.diagnostics[state.index].key]) state.index=stage.train.diagnostics.indexOf(expected[0]);
         state.tab='compare';
@@ -401,7 +402,10 @@ const LeapsReview = (() => {
         function html(s) {
             const stage=s.rounds[s.step];
             const subtitle=stage.manual?`<p class="lr-note">这是自选历史回放，使用所有勾选股票。已反复查看的历史无法代替未来表现。${stage.hash?'后段行情记录 '+text(stage.hash.slice(0,12))+'。':''}</p>`:'';
-            return `<section class="lr-workspace">${header(s,stage)}${board(s,stage)}${detail(s,stage)}${subtitle}</section>`;
+            const save=s.offline || (stage.manual&&!stage.locked)?'':`<div class="lr-export">
+                <button type="button" data-lr="download" ${s.saving?'disabled':''}>${s.saving?'正在打包…':'保存本次图表'}</button>
+                <span role="status">${text(s.savedMessage||'下载到本机，保留当时的参数、排名和盈亏，可离线查看。')}</span></div>`;
+            return `<section class="lr-workspace">${header(s,stage)}${board(s,stage)}${detail(s,stage)}${subtitle}${save}</section>`;
         }
         function series(s) {
             const stage=s.rounds[s.step],rows=stage.train.diagnostics,focus=rows[s.index];
@@ -472,9 +476,40 @@ const LeapsReview = (() => {
             root.innerHTML=html(state);
             for (const q of open) root.querySelector(q)?.setAttribute('open','');
             if (!state.offline) favorites.sync();
+            else if (state.offline.site) {
+                root.querySelector('.lr-board th:last-child').textContent='复用规则';
+                for (const b of root.querySelectorAll('button[data-rule]')) {
+                    const a=document.createElement('a');
+                    a.className='lr-open';
+                    a.href=state.offline.site+'#leaps-rule='+b.dataset.rule;
+                    a.target='_blank';
+                    a.rel='noreferrer';
+                    a.textContent='带去回放 ↗';
+                    b.replaceWith(a);
+                }
+            }
             else root.querySelectorAll('[data-fav]').forEach(x=>x.hidden=true);
             chart();
             if (focus) root.querySelector(focus)?.focus({preventScroll:true});
+        }
+        async function saveCharts(s) {
+            if (s.offline || s.saving) return;
+            function status(message,saving) {
+                s.savedMessage=message;
+                s.saving=saving;
+                if (s!==state) return;
+                const b=root.querySelector('[data-lr=download]');
+                b.disabled=saving;
+                b.textContent=saving?'正在打包…':'保存本次图表';
+                b.nextElementSibling.textContent=message;
+            }
+            status('准备离线图表，不重新请求行情。',true);
+            try {
+                await LeapsArchive.download(s);
+                status('已请求下载。用浏览器打开 HTML 文件就能查看这次结果。',false);
+            } catch {
+                status('图表下载失败，请检查网络后重试。本次结果仍保留在页面上。',false);
+            }
         }
         async function reveal() {
             if (leapsGaRunning || state.busy) return;
@@ -517,7 +552,7 @@ const LeapsReview = (() => {
             b.textContent='锁定 '+state.chosen.size+' 组，揭晓后段';
         }
         function handle(e) {
-            if (state.busy || e.target.closest('[data-fav],label,input')) return;
+            if (state.busy || e.target.closest('[data-fav],label,input,a')) return;
             const row=e.target.closest('tr[data-index]');
             const button=e.target.closest('button[data-lr]');
             if (!row&&!button) return;
@@ -539,6 +574,7 @@ const LeapsReview = (() => {
                 case 'overlay': s.showAll=!s.showAll; break;
                 case 'panel': s.tab=v; break;
                 case 'reveal': reveal(); return;
+                case 'download': saveCharts(s); return;
                 default: return;
             }
             paint('[data-lr="'+kind+'"]'+(v==null?'':'[data-choice="'+v+'"]'));
@@ -556,6 +592,13 @@ const LeapsReview = (() => {
             root=node;
             state=context(result);
             state.offline=offline;
+            if (offline?.view) {
+                if (offline.after) {
+                    state.chosen=new Set(offline.after.comparisons.map(x=>x.key));
+                    accept(state,offline.after);
+                }
+                Object.assign(state,offline.view);
+            }
             root.addEventListener('click',handle);
             root.addEventListener('change',choose);
             paint();
