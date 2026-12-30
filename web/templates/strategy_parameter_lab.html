@@ -362,8 +362,15 @@
                         <div class="leaps-universe">
                             <strong>选股票</strong>
                             <span id="leapsV4UniverseHint"></span>
+                            <button type="button" class="v4-only" id="leapsAddSymbol" aria-controls="leapsSymbolEntry" aria-expanded="false">＋ 添加美股</button>
                             <button type="button" class="v4-only" id="leapsV4Sample">重选四只美股</button>
                             <button type="button" class="v4-only" id="leapsV4Dates">从 2018 年开始</button>
+                        </div>
+                        <div id="leapsSymbolEntry" class="v4-only leaps-universe" hidden>
+                            <input id="leapsTicker" aria-label="输入美股代码" placeholder="如 AAPL、NVDA" autocomplete="off" maxlength="600">
+                            <button type="button" id="leapsTickerOnly">只选这些</button>
+                            <button type="button" id="leapsTickerAdd">加到已选</button>
+                            <span role="status" class="v4-warning" id="leapsTickerError"></span>
                         </div>
                         <div id="leapsGaSymbolsGrid"></div>
                     </div>
@@ -376,6 +383,12 @@
                         </label>
                         <label>本金（美元）<input id="leapsGaTotalCapital" type="number" min="1" step="any" value="10000"></label>
                     </div>
+                    <details id="leapsFavorites" class="v4-only">
+                        <summary>★ 我的收藏 <span id="leapsFavCount">0</span></summary>
+                        <p>用上方股票、日期和本金回放。只选一只也可以，买卖规则保持不变。收藏保存在此浏览器。</p>
+                        <div id="leapsFavList"></div>
+                        <div id="leapsFavStatus" role="status"></div>
+                    </details>
                     <div id="leapsV4Hint" role="status" class="v4-only"></div>
                     <details id="leapsAdvanced">
                         <summary>更多设置</summary>
@@ -447,6 +460,7 @@
                     </details>
                     <div class="leaps-actions">
                         <button id="leapsGaRunBtn" onclick="runLeapsGa()" class="primary">🚀 开始进化</button>
+                        <span class="v4-only v4-auto-note">程序分两次自动挑参数，各用下一段行情检验。最后再用旧行情选出备选方案。</span>
                         <span id="leapsGaStatus" role="status" style="color:var(--muted);font-size:13px;"></span>
                         <span id="leapsGaTimer" style="color:var(--muted);font-size:12px;font-family:var(--mono);"></span>
                     </div>
@@ -465,6 +479,7 @@
                         <label>回撤上限% <input type="number" id="leapsV3DD" min="1" max="100" value="40" style="width:60px;"></label>
                     </div>
                 </div>
+                <div id="leapsReplayResults" class="v4-only v4-report" hidden tabindex="-1"></div>
                 <div id="leapsGaResults" style="display:none;">
                     <div style="padding:12px;border-top:1px solid var(--border);">
                         <h3 style="margin:0 0 8px;font-size:13px;">📈 适应度曲线</h3>
@@ -749,6 +764,7 @@
     <div class="leaps-option-progress-float" id="leapsOptionProgressFloat" aria-live="polite"></div>
 
     <script src="/static/vendor/plotly-2.35.2.min.js"></script>
+    <script src="/static/leaps_ga_favorites.js?v={{ leaps_v4_assets }}"></script>
     <script src="/static/leaps_ga_v4.js?v={{ leaps_v4_assets }}"></script>
     <script>
         // ── Tab Navigation & Mobile Drawer ───────────────────────────
@@ -8113,6 +8129,7 @@
 
         // ── LEAPS GA ─────────────────────────────────────────────
         var leapsGaRunning = false;
+        const leapsGaEndpoint = '/api/strategy-lab/parameter-lab/leaps-ga-evolve';
         var leapsGaTimerStart = 0;
         var leapsGaTimerInterval = null;
 
@@ -8342,6 +8359,7 @@
 
         window.runLeapsGa = async function() {
             if (leapsGaRunning) return;
+            LeapsFavorites.beforeSearch();
             leapsGaRunning = true;
             var btn = document.getElementById('leapsGaRunBtn');
             var statusEl = document.getElementById('leapsGaStatus');
@@ -8413,7 +8431,7 @@
 
                 if (useWorker) {
                 statusEl.textContent = '获取价格数据...';
-                var resp = await fetch('/api/strategy-lab/parameter-lab/leaps-ga-evolve', {
+                var resp = await fetch(leapsGaEndpoint, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
@@ -8474,7 +8492,7 @@
                 } else {
                     // Python backend mode
                     statusEl.textContent = useV4 ? '正在模拟买卖，请稍候…' : useV3 ? 'V3 训练及独立验证中...' : useV2 ? 'V2 实验引擎计算中...' : '服务端计算中...';
-                    var resp2 = await fetch('/api/strategy-lab/parameter-lab/leaps-ga-evolve', {
+                    var resp2 = await fetch(leapsGaEndpoint, {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({

@@ -144,3 +144,51 @@ body[data-leaps-preview] #leapsGaMainPanel:before { display:none; }
 .v4-rule dt { font-weight:650; }
 .v4-rule dd { margin:0; }
 .v4-rule small { display:block; margin:8px 0 0; color:#865318; }
+
+/* Keep saved-rule actions separate from the automatic search and production presets. */
+#leapsFavorites { margin:16px 0 12px; padding:0 13px; border:1px solid #bfdbd6; border-radius:10px; background:#f5fbfa; }
+#leapsFavorites>summary { cursor:pointer; color:#086453; padding:11px 0; font-size:14px; font-weight:650; }
+#leapsFavorites p,.v4-auto-note,#leapsFavStatus { font-size:12px; line-height:1.6; color:var(--muted); margin:0 0 9px; }
+#leapsFavStatus:not(:empty) { color:#076253; margin:9px 0; }
+#leapsFavStatus:empty { display:none; }
+.v4-bookmark { padding:12px 0; border-top:1px solid #d8e8e6; display:flex; gap:9px 16px; flex-wrap:wrap; align-items:center; justify-content:space-between; overflow-wrap:anywhere; }
+.v4-bookmark>div:first-child { flex:1 1 340px; min-width:0; }
+.v4-bookmark summary { cursor:pointer; margin-top:5px; font-size:12px; color:#395d73; }
+.v4-bookmark .v4-params { margin-top:7px; line-height:1.65; font-weight:500; }
+.v4-fav-actions { display:flex; flex-wrap:wrap; gap:6px; align-items:center; }
+#leapsGaMainPanel .v4-auto-note { margin:0; }
+#leapsGaMainPanel [data-fav] { cursor:pointer; color:#245673; border:1px solid #cad9e5; background:#fff; box-shadow:none; min-height:32px; font-size:12px; font-weight:600; padding:5px 10px; border-radius:8px; line-height:1.35; }
+#leapsGaMainPanel [data-fav]:hover { background:#eaf3f9; }
+#leapsGaMainPanel [data-fav="save"] { color:#865312; background:#fff9ea; border-color:#e3cd96; }
+#leapsGaMainPanel [data-fav="save"]:hover, #leapsGaMainPanel .is-saved { background:#fff0c8; }
+#leapsGaMainPanel [data-fav="run"] { color:white; background:var(--v4-teal); border-color:var(--v4-teal); }
+#leapsGaMainPanel [data-fav="run"]:hover { background:#09594f; }
+#leapsGaMainPanel [data-fav="remove"] { color:#83514b; }
+#leapsGaMainPanel [data-fav]:focus-visible { outline:2px solid #5595ba; outline-offset:2px; }
+#leapsGaMainPanel #leapsTicker { width:200px; min-width:120px; max-width:100%; height:34px; min-height:0; border:1px solid #bbcdda; border-radius:7px; padding:5px 9px; font-size:14px; }
+#leapsReplayResults { scroll-margin:12px; outline:none; }
+#leapsGaMainPanel .v4-history>details>summary { font-size:14px; }
+#leapsGaMainPanel .v4-history>details[open] { padding-bottom:16px; }
+@media(max-width:540px) {
+    #leapsFavorites { padding:0 9px; }
+    #leapsGaMainPanel [data-fav] { padding:6px 8px; min-height:36px; }
+    .v4-bookmark .v4-fav-actions { gap:4px; }
+    #leapsGaMainPanel #leapsTicker { width:100%; }
+    .v4-row>summary .v4-star { margin-left:auto; }
+}
+
+.v4-origin { margin-top:8px; color:var(--muted); font-size:12px; line-height:1.65; }
+#leapsGaMainPanel [data-fav="restore"] { min-height:26px; font-size:12px; padding:4px 7px; margin-right:4px; }
+@media(max-width:540px) {
+    #leapsGaMainPanel [data-fav="restore"] { min-height:32px; }
+    .v4-report .v4-comparison table { white-space:normal; }
+    .v4-report .v4-comparison thead { display:none; }
+    .v4-report .v4-comparison tr { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); padding:9px; border-bottom:1px solid #d0dfe8; }
+    .v4-report .v4-comparison td { padding:3px; border:0; font-size:13px; }
+    .v4-report .v4-comparison td:nth-child(-n+3) { grid-column:1/-1; }
+    .v4-report .v4-comparison td:before { display:block; font-size:11px; color:var(--muted); }
+    .v4-report .v4-comparison td:nth-child(3):before { content:'本金 '; display:inline; }
+    .v4-report .v4-comparison td:nth-child(4):before { content:'收益'; }
+    .v4-report .v4-comparison td:nth-child(5):before { content:'从高点最多跌'; }
+    .v4-report .v4-comparison td:nth-child(6):before { content:'买入次数'; }
+}

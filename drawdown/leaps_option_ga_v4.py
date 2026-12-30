@@ -6,12 +6,12 @@ import json
 import math
 import random
 from collections import Counter
-from dataclasses import asdict, replace
+from dataclasses import asdict, dataclass, replace
 from statistics import median
 from time import perf_counter
 
 from drawdown.leaps_ga_sessions import DAY, sessions
-from drawdown.leaps_option_ga import LeapsEvolutionConfig, LeapsParamRanges
+from drawdown.leaps_option_ga import LeapsEvolutionConfig, LeapsIndividual, LeapsParamRanges
 from drawdown.leaps_option_ga_v2 import Evaluator as BaseEvaluator, _CUTOFF, _FIELDS
 from drawdown.leaps_option_ga_v3 import CoarseSpace
 
@@ -284,6 +284,79 @@ def _simulate(data, interval, pool, capital, cost_bps, *, curve=False, guarded=F
             result["activity"] = _activity(raw["trade_details"], calendar, ind, capital, cost_bps)
         results[key] = result
     return results
+
+
+@dataclass(frozen=True)
+class ReplayRule:
+    """A browser bookmark carries the strategy, never its past performance or market."""
+
+    individual: LeapsIndividual
+    algorithm_version: str
+    cost_bps: float
+    max_drawdown_limit: float
+
+    @classmethod
+    def parse(cls, rule):
+        def number(value, low, high, *, positive=False):
+            if (type(value) not in (int, float) or not low <= value <= high
+                    or (positive and value <= 0)):
+                raise ValueError("收藏参数不在允许范围内，请重新收藏")
+            return value
+
+        if not isinstance(rule, dict) or set(rule) != {
+                "params", "algorithm_version", "cost_bps", "max_drawdown_limit"}:
+            raise ValueError("收藏内容不完整，请重新收藏")
+        version = rule["algorithm_version"]
+        if version not in (VERSION, GUARDED_VERSION):
+            raise ValueError("无法识别这组参数的版本")
+        cost = number(rule["cost_bps"], 0, 500)
+        limit = number(rule["max_drawdown_limit"], 0, 100, positive=True)
+        p = rule["params"]
+        if not isinstance(p, dict) or set(p) != {"drawdown_threshold_pct", "entry_mode", *_FIELDS}:
+            raise ValueError("买卖参数不完整，请重新收藏")
+        if p["entry_mode"] not in ("touch", "bounce", "both"):
+            raise ValueError("无法识别买入条件")
+        for key in ("stage1_days", "stage2_days", "cooldown_days"):
+            if type(p[key]) is not int or not 0 <= p[key] <= 3650:
+                raise ValueError("持有和冷却天数应为非负整数")
+        for key in ("drawdown_threshold_pct", "position_pct", "stage1_sell", "stage2_sell"):
+            number(p[key], 0, 100, positive=True)
+        for key in ("stage1_profit", "stage2_profit"):
+            number(p[key], 0, 10000)
+        if p["stage1_days"] >= p["stage2_days"] or p["stage1_profit"] <= p["stage2_profit"]:
+            raise ValueError("两档卖出条件的顺序无效")
+        if version == GUARDED_VERSION and p["position_pct"] > min(10., limit / 4):
+            raise ValueError("收藏的单笔仓位超出了 V4.1 限制")
+        return cls(LeapsIndividual(**p), version, cost, limit)
+
+
+def replay_leaps_v4(series, rule, *, start, end, complete_through, capital):
+    """One continuous, fixed-rule simulation over every requested ticker. No selection."""
+    if not isinstance(rule, ReplayRule):
+        raise ValueError("请选择一组已收藏参数")
+    if type(capital) not in (int, float) or not 1 <= capital <= 1e12:
+        raise ValueError("请输入有效的回放本金")
+    if start.year < 1970 or end.year >= 9999 or not 0 <= (end - start).days <= 365 * 30:
+        raise ValueError("请检查回放日期，区间最长 30 年")
+    interval = (start, min(end, complete_through))
+    if not sessions(*interval):
+        raise ValueError("这段时间没有已收盘的美股交易日")
+    guarded = rule.algorithm_version == GUARDED_VERSION
+    data = _market_data(series, start, end, complete_through)
+    coverage = _coverage(data, [interval], complete_through, TREND_SESSIONS if guarded else WARMUP)
+    individual = rule.individual
+    metrics = _simulate(data, interval, {individual.key: individual}, capital, rule.cost_bps,
+                        curve=True, guarded=guarded)[individual.key]
+    return dict(
+        mode="replay", total_evaluated=1,
+        config=dict(engine_version="v4", algorithm_version=rule.algorithm_version, guarded=guarded,
+                    symbols=sorted(data), start=start.isoformat(), end=end.isoformat(),
+                    total_capital=capital, cost_bps=rule.cost_bps,
+                    max_drawdown_limit=rule.max_drawdown_limit),
+        params=individual.to_params_dict(), metrics=metrics, benchmark=_benchmark(data, interval),
+        coverage=coverage["symbols"], completed_through=complete_through.isoformat(),
+        data_hash=_digest(data),
+    )
 
 
 def _train(pool, adjacency, full, blocks, bounds, capital, limit, coverage_issues):

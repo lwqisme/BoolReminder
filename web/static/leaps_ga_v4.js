@@ -1,6 +1,7 @@
 /* LEAPS preview controls and a read-only report. Pure HTML renderer also tested in Node. */
 const LeapsV4 = (() => {
     'use strict';
+    const favorites = typeof module==='undefined' ? LeapsFavorites : require('./leaps_ga_favorites.js');
     const example = ['QQQ.US','GOOGL.US','TSLA.US','TSM.US'];
     const $ = id => document.getElementById(id);
     const val = id => $(id).value;
@@ -48,14 +49,14 @@ const LeapsV4 = (() => {
         const news = [];
         const foreign = selected.filter(s => /\.[A-Z]{2,3}$/i.test(s) && !/\.US$/i.test(s));
         if (foreign.length) news.push('只支持美股，请取消 '+foreign.join('、'));
-        if (selected.length < 4) news.push('少于四只股票，无法另外留一只做检验');
-        if (new Date(end)-new Date(start) < 1947*86400000) news.push('时间偏短，建议从 2018 年开始');
+        if (selected.length < 4) news.push('少于四只，无法单独留一只做检验');
+        if (new Date(end)-new Date(start) < 1947*86400000) news.push('建议多选几年');
         if (end > $('leapsGaEnd').dataset.last) news.push('收盘行情截至 '+$('leapsGaEnd').dataset.last);
         if (document.querySelector('input[name="leapsGaCapitalMode"]:checked').value !== 'fixed') news.push('请在更多设置里选固定仓位');
         $('leapsV4Dates').hidden=start==='2018-01-01' && end===$('leapsGaEnd').dataset.last;
         $('leapsV4Sample').hidden=selected.length===example.length && example.every(s=>selected.includes(s));
-        $('leapsV4Hint').textContent = news.length ? news.join('  ·  ') :
-            guarded ? '默认限制重复买入。没买过的组合不排名。' : '允许重复买入，同一只股票可能同时持有多笔。';
+        $('leapsV4Hint').textContent = (guarded ? '自动选参用 V4.1，限制重复买入' : '自动选参用 V4.0，允许重复买入')+
+            (news.length?'  ·  '+news.join('  ·  '):'');
         $('leapsV4Hint').classList.toggle('v4-warning', !!news.length);
     }
 
@@ -98,6 +99,7 @@ const LeapsV4 = (() => {
         $('leapsGaMainPanel').addEventListener('change', refresh);
         $('leapsGaMainPanel').addEventListener('input', refresh);
         refresh();
+        favorites.init({text,params,dollar,performance,pct,change,range,table,details,refresh});
     }
 
     function validate() {
@@ -125,7 +127,7 @@ const LeapsV4 = (() => {
     }
 
     // Explain the exact row that generated the return, never a later re-fit.
-    function ruleCard(t, cfg, observed, title) {
+    function ruleCard(t, cfg, observed, title, period, universe) {
         const row=t.diagnostics[0], p=row.params, c=t.counts;
         const entry = {touch:'收盘碰到或跌破布林下轨', bounce:'前一天收在布林下轨或以下，今天收回下轨上方',
             both:'收盘触及或跌破布林下轨，或从下轨下方收回'}[p.entry_mode];
@@ -136,16 +138,16 @@ const LeapsV4 = (() => {
             : row.training_reasons.length ? why(row.training_reasons)+'。'
             : row.neighbor_scored<4 ? '相近的方案太少，无法判断稳定性。'
             : `微调后，${row.neighbor_count} 组里有 ${row.neighbor_passed} 组也达标。`;
-        return `<div class="v4-rule"><h4>${text(title)}</h4>
-            <p>${t.evaluated} 组里，${c.gate_passed} 组达标，${c.stable} 组表现稳定。${reason}</p>
+        return `<div class="v4-rule"><header><h4>${text(title)}</h4>${favorites.button(p,cfg,period,universe)}</header>
             <dl><dt>买点</dt><dd>比近 120 个交易日高点低至少 ${text(p.drawdown_threshold_pct)}%，${entry}。${delay}。</dd>
             <dt>买多少</dt><dd>每笔 ${text(p.position_pct)}%（${cost}），买入后停 ${text(p.cooldown_days)} 天。${cfg.guarded?'130 天内共买至多两笔，同一只限一笔。':''}</dd>
             <dt>怎么卖</dt><dd>持满 ${text(p.stage1_days)} 天且期权涨 ${text(p.stage1_profit)}%，卖 ${text(p.stage1_sell)}%。满 ${text(p.stage2_days)} 天且涨 ${text(p.stage2_profit)}%，卖 ${text(p.stage2_sell)}%。每档按原始仓位卖一次，最多卖完余仓。约 130 天清仓。</dd></dl>
-            ${observed?'<small>这组没通过筛选，仅用来展示买卖过程。</small>':''}</div>`;
+            ${observed?'<small>这组没通过筛选，仅用来展示买卖过程。</small>':''}
+            <p>${t.evaluated} 组里，${c.gate_passed} 组符合初筛，${c.stable} 组在旧行情里微调后仍达标。${reason}</p></div>`;
     }
 
     function purchases(m) {
-        if (!m?.purchases?.length) return '<p>未买入，空仓不计分。</p>';
+        if (!m?.purchases?.length) return '';
         const items = m.purchases.map(t => [text(t.symbol), text(t.entry), text(t.end),
             dollar(t.premium), t.open_pct ? '剩余 '+pct(t.open_pct) : '已平仓',
             `<span class="${t.pnl<0?'v4-down':'v4-up'}">${dollar(t.pnl)}</span>`]);
@@ -186,23 +188,28 @@ const LeapsV4 = (() => {
             <span>孤立高分 ${c.isolated}</span><span>稳定 ${c.stable}</span></div>`;
     }
 
-    function diagnostics(t) {
+    function diagnostics(t,cfg,report) {
+        const windows=report.coverage.windows;
         return t.diagnostics.map((r,i) => {
             const m=r.training, c=r.components;
-            const state = !m.trade_count ? '没有买入 · 不排名' : r.stable ? '附近参数也达标' :
-                r.training_reasons.length ? why(r.training_reasons) : r.neighbor_scored<4 ? '邻域证据不足' : '邻域不稳定';
-            const parts=r.train_blocks.map((b,j)=>['W'+(j+1), change(b.total_roi), pct(b.max_drawdown_pct), b.trade_count, b.open_positions]);
+            const state = !m.trade_count ? '没有买入 · 不排名' : r.stable ? '旧行情初筛通过' :
+                r.training_reasons.length ? why(r.training_reasons) : r.neighbor_scored<4 ? '相近方案太少' : '改动后不稳定';
+            const parts=r.train_blocks.map((b,j)=>['第 '+(j+1)+' 段 · '+range(windows[j]), change(b.total_roi), pct(b.max_drawdown_pct), b.trade_count, b.open_positions]);
             return `<details class="v4-row">
-                <summary><b>${m.trade_count ? '第 '+(i+1)+' 组' : '未排名'}</b><span>收益 ${m.trade_count ? change(m.total_roi) : '—'}</span>
-                    <span>年化 ${pct(m.cagr,true)}</span><span>最差回撤 ${pct(r.train_worst_drawdown)}</span>
-                    <span>${m.trade_count} 笔</span><span>分数 ${score(r.train_score)}</span>
-                    ${badge(r.stable?'passed':'neutral',state)}</summary>
+                <summary><b>${m.trade_count ? '第 '+(i+1)+' 组' : '未排名'}</b><span>历史收益 ${m.trade_count ? change(m.total_roi) : '—'}</span>
+                    <span>从高点最多跌 ${pct(m.max_drawdown_pct)}</span>
+                    <span>${m.trade_count} 笔</span>
+                    ${badge('neutral',state)}${favorites.button(r.params,cfg,t,report.development_symbols)}</summary>
                 <div class="v4-row-body">${params(r.params)}
+                <p>上面是全程连续跑的结果。下面每段都用 ${dollar(cfg.total_capital)} 重新开始，前一段的持仓不会带过来。</p>
+                ${table(['分段日期','收益','最大回撤','买入笔数','期末未平仓'],parts)}
+                <details><summary>查看评分 · 年化 ${pct(m.cagr,true)} · 分数 ${score(r.train_score)}</summary>
+                <p>全程和各段中最大的回撤为 ${pct(r.train_worst_drawdown)}。</p>
                 <p>邻居 ${r.neighbor_passed} / ${r.neighbor_count} 通过 · 可评分 ${r.neighbor_scored} 组 · 中位分 ${score(r.neighbor_median_score)} · 稳定性合成分 ${score(r.plateau_score)}</p>
                 <p>${c.score==null ? '没有可用的交易样本，不计算评分。' :
                     `全段增长 ${score(c.g_full)} × 0.75 ＋ 活跃窗中位增长 ${score(c.g_med)} × 0.25 − 回撤 ${score(c.drawdown)} × 0.5 − 下行离散度 ${score(c.downside_dispersion)} × 0.25
                     = ${score(c.raw_score)}，乘交易收缩系数 ${score(c.shrink)} 后为 ${score(c.score)}。`}</p>
-                ${table(['独立重置','收益','最大回撤','买入笔数','期末未平仓'],parts)}</div></details>`;
+                </details></div></details>`;
         }).join('');
     }
 
@@ -210,14 +217,17 @@ const LeapsV4 = (() => {
         const w=r.coverage.windows[f.fold+1], t=f.training;
         const lab = f.diagnostic_only ? '仅供参考' : f.status==='passed' ? '计入检验' : status(f.status);
         const message = f.diagnostic_only ? '当时没有选出合格方案，下面是试算结果。' :
-            f.reasons.includes('drawdown') ? '跌幅超过设定上限。' : why(f.reasons);
-        return `<article><header><h4>第 ${f.fold} 次检验</h4>${badge(f.diagnostic_only?'insufficient':f.status,lab)}</header>
-            <p>${range(w)}</p>
+            f.reasons.includes('drawdown') ? `${f.test.total_roi>0?'最后赚钱了，但':''}中途从高点跌了 ${pct(f.test.max_drawdown_pct)}，超过 ${cfg.max_drawdown_limit}% 上限。` : why(f.reasons);
+        const p=t.diagnostics[0].params;
+        return `<article><header><h4>第 ${f.fold} 次${f.diagnostic_only?'试算':'检验'}</h4>${badge(f.diagnostic_only?'insufficient':f.status,lab)}</header>
+            <p>程序用 ${range(t)} 的行情${f.diagnostic_only?'试选':'选参'}。</p>
+            <p class="v4-explain">跌 ${text(p.drawdown_threshold_pct)}% · ${{touch:'触及下轨',bounce:'回到带内',both:'触及或回升'}[p.entry_mode]} · 每笔 ${text(p.position_pct)}%</p>
+            <p>接着模拟 ${range(w)}</p>
             <p class="v4-warning v4-reason">${message}</p>
             ${performance(f.test,f.benchmark,cfg.total_capital)}
-            ${ruleCard(t,cfg,f.diagnostic_only,f.diagnostic_only?'试算用的规则':'这次选中的规则')}
+            ${ruleCard(t,cfg,f.diagnostic_only,f.diagnostic_only?'试算用的规则':'这次选中的规则',w,r.development_symbols)}
             ${details('查看筛选过程和分数',
-                `<p>使用 ${range(t)} 的历史数据。${why(f.reasons)}</p>`+counts(t)+diagnostics(t))}
+                `<p>仅看 ${range(t)} 的旧行情。${why(f.reasons)}</p>`+counts(t)+diagnostics(t,cfg,r))}
             </article>`;
     }
 
@@ -228,7 +238,7 @@ const LeapsV4 = (() => {
         const part = (title,m) => m ? `<article><header><h4>${title}</h4>${badge(m.status)}</header>
             <p>${symbols(m.symbols)} · ${why(m.reasons) || '通过设定门槛'}</p>${performance(m,m.benchmark,cfg.total_capital)}</article>` :
             '<article><h4>未见标的</h4><p>不足四个标的，无法进行独立标的验证。</p></article>';
-        return title+'<p>仅测试这一组冻结参数，不根据结果重新选择。</p>'+params(r.frozen.params)+
+        return title+'<p>程序只测试这一组参数，测试后不再改动。</p>'+favorites.button(r.frozen.params,cfg,w,r.holdout.symbols)+params(r.frozen.params)+
                `<div class="v4-pair">${part('时间留出',r.holdout)}${part('未见标的',r.unseen_symbol_holdout)}</div>`;
     }
 
@@ -239,16 +249,16 @@ const LeapsV4 = (() => {
             String(s.warmup_days)+(s.warmup_ok?'':' · 不足'),range(s),s.trading_days,
             s.by_window.join(' / '),s.missing.reduce((a,b)=>a+b,0),s.unexpected.reduce((a,b)=>a+b,0)
         ]);
-        const b=c.windows.map(w=>{
+        const b=c.windows.map((w,i)=>{
             const m=w.name==='H'?r.holdout?.benchmark:r.benchmarks[w.name];
-            return [w.name, range(w), w.calendar_days, w.trading_days+' / '+w.expected_days,
+            return [i===4?'最后一段':'第 '+(i+1)+' 段', range(w), w.calendar_days, w.trading_days+' / '+w.expected_days,
                 text(w.first_close)+' 至 '+text(w.last_close), m?change(m.total_roi):'未测', pct(m?.max_drawdown_pct)];
         });
         return `<h3>行情与对照 <small>申请 ${range(cfg)}</small></h3>
             <p>${c.requested_end_incomplete ? '所选结束日尚未完成，计算截至 '+text(c.completed_through)+'。' : ''}
                 ${c.short_sample ? '部分子窗不到一年，短样本的表现可能不稳定。' : ''}
                 最少预热 ${r.limits.warmup} 根日线，缺失或错位会标记证据不足。</p>
-            ${table(['标的','用途','首根行情','预热天数','实际回放覆盖','交易日','W1 / W2 / W3 / W4 / H','缺日','额外日'],rows)}
+            ${table(['标的','用途','首根行情','预热天数','实际回放覆盖','交易日','各段交易日（按时间顺序）','缺日','额外日'],rows)}
             ${table(['窗口','请求区间','日历日','共同 / 应有交易日','实际首末收盘','等额持股','持股回撤'],b)}
             <p>现金收益和回撤均为 0%，只作对照。正股按期初等额买入持有，未扣期权费用，风险暴露与期权不同。</p>`;
     }
@@ -262,48 +272,49 @@ const LeapsV4 = (() => {
         const selectedTrades = valid.reduce((n,f) => n+f.test.trade_count, 0);
         const selectedDD = valid.length ? Math.max(...valid.map(f=>f.test.max_drawdown_pct)) : null;
         const label = obs && valid.length ? '第 '+valid[0].fold+' 次检验' : '两次检验';
-        const value = obs ? valid[0]?.test.total_roi : wf.geometric_mean_roi;
+        const changed = r.folds[0].key !== r.folds[1].key;
+        const breached = valid.filter(f=>f.test.max_drawdown_pct>cfg.max_drawdown_limit);
         const notes = !wf.trade_count && !wf.observational_trades && !r.holdout_evaluated ?
             '两段行情里都没买入，没有成绩，空仓不算赢。' :
             obs ? (!valid.length ? '两次都没有选出合格方案。下面列出了实际试算，不能算通过。' :
             `第 ${r.folds.find(f=>f.diagnostic_only).fold} 次没选出合格方案。只有${label}有成绩，还不能判断是否稳定。`) :
             r.status==='passed' ? '通过了这次历史检验，未来仍有亏损风险。' :
-            r.reasons.includes('drawdown') ? `从高点跌幅超过了 ${cfg.max_drawdown_limit}% 的上限。` :
+            r.reasons.includes('drawdown') ? `${breached.length===2?'两次检验中，账户都曾':breached.length?'第 '+breached[0].fold+' 次检验中，账户曾':'最后检验时，账户曾'}从高点下跌超过 ${cfg.max_drawdown_limit}%。即使最后赚钱也不能通过。` :
             r.reasons.includes('insufficient_trades') ? '买入次数不够，暂时无法判断这套买法是否稳定。' :
             r.reasons.includes('nonpositive_return') ? '扣掉买卖成本后，有一项盈利要求没达到。' :
             (why(r.reasons)||'还没有足够的证据。');
         const summary = `<section class="v4-summary">
-            <header><h3>这套买法靠谱吗？</h3>${badge(r.status)}</header>
+            <header><h3>程序自动选参，后来表现如何？</h3>${badge(r.status)}</header>
             <p class="v4-explain">${notes}</p>
             ${selectedTrades ? `<div class="v4-stats">
-              <div><span>${obs?label+'收益':'每次平均收益'}</span><b>${change(value)}</b></div>
-              <div><span>从高点最多跌</span><b>${pct(selectedDD)}</b></div>
-              <div><span>买入次数</span><b>${selectedTrades} 次</b></div>
-              <div><span>本金</span><b>${dollar(cfg.total_capital)}</b></div>
+              ${r.folds.map(f=>`<div><span>第 ${f.fold} 次检验收益</span><b>${f.diagnostic_only?'未选出':f.test.trade_count?change(f.test.total_roi):'没买入'}</b></div>`).join('')}
+              <div><span>检验中从高点最多跌</span><b>${pct(selectedDD)}</b></div>
+              <div><span>检验共买入</span><b>${selectedTrades} 次</b></div>
             </div>` : ''}
             <p class="v4-note">${cfg.guarded?'V4.1 限制重复买入':'V4.0 允许重复买入'} · 用历史股价估算期权价格，已扣模拟成本。${fmt(time/1000,1)} 秒</p>
             </section>`;
         return `<div class="v4-report">${summary}
-            <section><h3>分两段看表现</h3>
-                <p>先用当时的行情筛掉交易太少、亏钱或跌幅过大的方案，再看稍微改动参数后能否继续赚钱。每次从 ${dollar(cfg.total_capital)} 开始，虚线是本金。</p>
+            <section><h3>程序每次先选参数，再用下一段行情检验</h3>
+                <p>${obs?'没选出合格参数时只做试算。':changed?'两次选出了不同的参数。':'两次碰巧选中了同一组参数。'}每次都从 ${dollar(cfg.total_capital)} 重新开始。检验用 ${symbols(r.development_symbols)}。</p>
                 <div class="v4-pair">${r.folds.map(f=>fold(f,r,cfg)).join('')}</div>
             </section>
             <section>${holdout(r,cfg)}</section>
-            <section><h3>早期数据里表现靠前的 ${t.diagnostics.length} 组</h3>
-                <p>${range(t)} · ${t.evaluated-t.counts.no_trades} 组有买入，${t.counts.stable} 组表现较稳定。这里只看早期表现，不作为推荐。</p>
-                ${ruleCard(t,cfg,!t.selected,t.selected?'用完整早期数据重新选出的规则':'第一组试算规则')}
+            <section class="v4-history"><details><summary>查看并收藏 ${t.diagnostics.length} 组历史参数 · 收益仅来自选参时的旧行情</summary>
+                <p class="v4-explain">程序已看过上面两段检验的行情，又重新挑了一次。这里的收益不能算作前两次的检验成绩。</p>
+                <p>${range(t)} · ${symbols(r.development_symbols)} · ${t.evaluated-t.counts.no_trades} 组有买入。优先展示小改参数后仍达标的方案，未按收益高低排序。</p>
+                ${ruleCard(t,cfg,!t.selected,t.selected?'程序看完整段旧行情后重新选的规则':'第一组试算规则',t,r.development_symbols)}
                 ${details('查看筛选条件和淘汰原因',`
                 ${counts(t)}
                 <p>各项淘汰原因可能重叠。至少 ${lim.min_train} 笔买入且有两个活跃子窗才符合样本要求。至少 ${lim.min_neighbors} 个邻居有分数，${fmt(lim.neighbor_fraction*100,0)}% 通过且中位分为正，才算稳定。</p>
                 <p>同期等额持股 ${change(t.benchmark?.total_roi)} · 回撤 ${pct(t.benchmark?.max_drawdown_pct)}。零买入样本不排名。展开可查看参数与分数构成。</p>
                 <p>两次检验都须选出合格方案并买入，合计至少 ${lim.min_wf} 笔，扣费后的几何平均收益须为正，且各次回撤不超限。</p>`)}
-                ${diagnostics(t)}
-                ${t.activity && top.training.trade_count?'<h4>第一组训练样本的资金使用</h4>'+purchases(t.activity):''}
-            </section>
+                ${diagnostics(t,cfg,r)}
+                ${t.activity && top.training.trade_count?'<h4>第一组在旧行情里的买入记录</h4>'+purchases(t.activity):''}
+            </details></section>
             <section>${details('查看各只股票的行情和日期',coverage(r,cfg))}</section>
             <section>${details('计算方法与运行记录',`<p>${range(cfg)} · 训练 ${symbols(r.development_symbols)} · 单独保留 ${symbols(r.sealed_symbols)} · 单边 ${cfg.cost_bps} bps · 回撤上限 ${cfg.max_drawdown_limit}% · 单笔 ${pos[0]}% 至 ${pos[1]}% · 种子 ${cfg.seed}</p>
                 <p>固定 IV 为 40% 的合成期权模型，未使用真实历史期权报价。${cfg.guarded?'信号收盘高于 200 日均线，下一交易日收盘模拟买入，130 天最多 2 笔、同标的 1 笔。此规则在观察 V4.0 的风险后制定。':'按信号日收盘价买入，可能连续加仓。'} 按初始资金比例投入，约 190 天到期，约 130 天退出，行权价约为入场价格的 1.1 倍。允许分数合约，期末剩余仓位按最后报价估值。</p>
-                <p>两折几何均值没有年化。训练增长使用年化对数收益，回撤以比例计，正分按交易笔数收缩。不同子窗重置资金，交易路径可能与连续持有不同。</p>
+                <p>${wf.geometric_mean_roi==null?'':`两次检验的几何平均收益 ${pct(wf.geometric_mean_roi,true)}，没有年化。`}训练增长使用年化对数收益，回撤以比例计，正分按交易笔数收缩。不同子窗重置资金，交易路径可能与连续持有不同。</p>
                 <p>历史已被反复查看，存在选股和存活者偏差，不能当作未来独立验证。模型未还原波动率曲面、股息、点差、滑点和流动性，需新增样本与真实期权报价复核。</p>
                 <p>实际 ${result.total_evaluated} 组 / 预算 ${cfg.budget} 组（含邻居） · 训练模拟 ${result.diagnostics.training_simulations} 次 · 解释回放 ${result.diagnostics.training_detail_replays} 次 · 验证 ${result.diagnostics.fold_tests} 次 · 留出 ${result.diagnostics.holdout_tests} 次 · 计算 ${fmt(result.diagnostics.elapsed_ms/1000)} 秒</p>
                 <p>配置 <code>${text(r.config_hash)}</code><br>行情 <code>${text(r.data_hash)}</code><br>候选池 <code>${text(r.pool_hash)}</code></p>`)}</section>
@@ -315,6 +326,7 @@ const LeapsV4 = (() => {
         window._leapsGaPop=[];
         window._leapsGaConfig=result.config;
         $('leapsGaBest').innerHTML=html(result,elapsed);
+        favorites.sync();
         $('leapsGaPopulation').replaceChildren();
         $('leapsGaResults').style.display='block';
         $('leapsGaBest').scrollIntoView({block:'start',behavior:'instant'});
