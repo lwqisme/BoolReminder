@@ -74,7 +74,7 @@ def preview_only():
                 not isinstance(s, str) or not re.fullmatch(r"[A-Za-z0-9.\-]{1,24}", s) for s in syms
             ):
                 raise ValueError("请选 1 至 25 个有效的股票代码")
-            minimum = 0 if p.get("mode") == "replay" else 1
+            minimum = 0 if p.get("mode") in ("replay", "compare") else 1
             if not minimum <= (date.fromisoformat(p["end"]) - date.fromisoformat(p["start"])).days <= 365 * 30:
                 raise ValueError("日期区间须在 30 年以内")
             n, g = int(p.get("population_size") or 30), int(p.get("generations") or 15)

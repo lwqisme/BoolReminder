@@ -18,6 +18,7 @@
     {% endif %}
     <link rel="stylesheet" href="/static/parameter_lab.css?v={{ parameter_lab_css_version }}">
     <link rel="stylesheet" href="/static/leaps_ga_v4.css?v={{ leaps_v4_assets }}">
+    <link rel="stylesheet" href="/static/leaps_ga_review.css?v={{ leaps_v4_assets }}">
 </head>
 <body{% if leaps_preview %} data-leaps-preview="1"{% endif %}>
     <div class="shell">
@@ -389,7 +390,14 @@
                         <div id="leapsFavList"></div>
                         <div id="leapsFavStatus" role="status"></div>
                     </details>
-                    <div id="leapsV4Hint" role="status" class="v4-only"></div>
+                    <div id="leapsReviewMode" class="v4-only">
+                        <div class="lr-switch" role="radiogroup" aria-label="怎样选参数">
+                            <label><input type="radio" name="leapsReviewMode" value="auto" checked>自动分两轮</label>
+                            <label><input type="radio" name="leapsReviewMode" value="manual" id="leapsPickFirst">自己定分界日</label>
+                        </div>
+                        <label id="leapsCutoffLabel" hidden>选参截至 <input type="date" id="leapsCutoff"></label>
+                        <span id="leapsV4Hint" role="status"></span>
+                    </div>
                     <details id="leapsAdvanced">
                         <summary>更多设置</summary>
                         <div class="field-grid leaps-fields">
@@ -460,7 +468,7 @@
                     </details>
                     <div class="leaps-actions">
                         <button id="leapsGaRunBtn" onclick="runLeapsGa()" class="primary">🚀 开始进化</button>
-                        <span class="v4-only v4-auto-note">程序分两次自动挑参数，各用下一段行情检验。最后再用旧行情选出备选方案。</span>
+                        <span class="v4-only v4-auto-note" id="leapsRunNote"></span>
                         <span id="leapsGaStatus" role="status" style="color:var(--muted);font-size:13px;"></span>
                         <span id="leapsGaTimer" style="color:var(--muted);font-size:12px;font-family:var(--mono);"></span>
                     </div>
@@ -765,6 +773,7 @@
 
     <script src="/static/vendor/plotly-2.35.2.min.js"></script>
     <script src="/static/leaps_ga_favorites.js?v={{ leaps_v4_assets }}"></script>
+    <script src="/static/leaps_ga_review.js?v={{ leaps_v4_assets }}"></script>
     <script src="/static/leaps_ga_v4.js?v={{ leaps_v4_assets }}"></script>
     <script>
         // ── Tab Navigation & Mobile Drawer ───────────────────────────
@@ -8373,7 +8382,7 @@
             var symbols = getLeapsGaSelectedSymbols();
             if (!symbols.length) {
                 statusEl.textContent = '请输入标的';
-                btn.disabled = false; btn.textContent = '🚀 开始进化'; leapsGaRunning = false;
+                btn.disabled = false; btn.textContent = '🚀 开始进化'; leapsGaRunning = false; LeapsV4.refresh();
                 return;
             }
 
@@ -8420,6 +8429,8 @@
                 var useV2 = selectedEngine === 'v2';
                 var useV3 = selectedEngine === 'v3';
                 var useV4 = selectedEngine === 'v4';
+                var manual = useV4 && document.getElementById('leapsPickFirst').checked;
+                var requestedEnd = document.getElementById('leapsGaEnd').value;
                 if (useV4) {
                     LeapsV4.validate();
                     window._leapsGaConfig = {engine_version:'v4'};
@@ -8491,7 +8502,7 @@
 
                 } else {
                     // Python backend mode
-                    statusEl.textContent = useV4 ? '正在模拟买卖，请稍候…' : useV3 ? 'V3 训练及独立验证中...' : useV2 ? 'V2 实验引擎计算中...' : '服务端计算中...';
+                    statusEl.textContent = manual ? '只用分界日及之前的行情选参…' : useV4 ? '正在模拟买卖，请稍候…' : useV3 ? 'V3 训练及独立验证中...' : useV2 ? 'V2 实验引擎计算中...' : '服务端计算中...';
                     var resp2 = await fetch(leapsGaEndpoint, {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
@@ -8511,7 +8522,8 @@
                             } : {}),
                             symbols: symbols,
                             start: document.getElementById('leapsGaStart').value,
-                            end: document.getElementById('leapsGaEnd').value,
+                            end: manual ? document.getElementById('leapsCutoff').value : requestedEnd,
+                            ...(manual ? {mode:'shortlist'} : {}),
                             population_size: config.population_size,
                             generations: config.generations,
                             mutation_rate: config.mutation_rate,
@@ -8526,15 +8538,16 @@
                     if (!data2.success) throw new Error(data2.message || '服务端错误');
                     clearInterval(leapsGaTimerInterval);
                     window._leapsGaFullPrices = data2.price_series_by_symbol || null;
+                    if (manual) data2.result.requestedEnd = requestedEnd;
                     renderLeapsGaResults(data2.result, data2.elapsed_ms);
-                    statusEl.textContent = useV4 ? '已完成 · ' + LeapsV4.status(data2.result.v4_report.status) : useV3 ? '✅ 完成 (V3 抗过拟合)' : useV2 ? '✅ 完成 (V2 实验)' : '✅ 完成 (Python)';
-                    btn.disabled = false; btn.textContent = '🚀 开始进化'; leapsGaRunning = false;
+                    statusEl.textContent = manual ? '已列出候选，等待你勾选' : useV4 ? '已完成 · ' + LeapsV4.status(data2.result.v4_report.status) : useV3 ? '✅ 完成 (V3 抗过拟合)' : useV2 ? '✅ 完成 (V2 实验)' : '✅ 完成 (Python)';
+                    btn.disabled = false; btn.textContent = '🚀 开始进化'; leapsGaRunning = false; LeapsV4.refresh();
                 }
 
             } catch (e) {
                 clearInterval(leapsGaTimerInterval);
                 statusEl.textContent = '错误: ' + e.message;
-                btn.disabled = false; btn.textContent = '🚀 开始进化'; leapsGaRunning = false;
+                btn.disabled = false; btn.textContent = '🚀 开始进化'; leapsGaRunning = false; LeapsV4.refresh();
             }
         };
 

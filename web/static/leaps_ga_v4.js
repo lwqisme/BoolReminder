@@ -29,6 +29,9 @@ const LeapsV4 = (() => {
         rows.map(row => '<tr>'+row.map(x => '<td>'+x+'</td>').join('')+'</tr>').join('')}</tbody></table></div>`;
     const details = (title, content) => `<details><summary>${title}</summary>${content}</details>`;
     const symbols = list => list.map(text).join('、') || '无';
+    const review = (typeof module==='undefined' ? LeapsReview : require('./leaps_ga_review.js')).create({
+        text,fmt,pct,range,dollar,change,score,details,table,params,purchases,favorites,why,symbols
+    });
 
     function refresh() {
         const v4 = active() === 'v4';
@@ -39,6 +42,8 @@ const LeapsV4 = (() => {
         }
         const selected = getLeapsGaSelectedSymbols();
         $('leapsV4UniverseHint').textContent = `已选 ${selected.length} 个`;
+        const manual = v4 && $('leapsPickFirst').checked;
+        if (!leapsGaRunning) $('leapsGaRunBtn').textContent=manual ? '先看候选规则' : '🚀 开始进化';
         if (!v4) return;
         const guarded = val('leapsV4Guard') === 'on';
         const cap = Math.min(10, Number(val('leapsV4DD')) / 4);
@@ -46,16 +51,26 @@ const LeapsV4 = (() => {
             ? `单笔 ≤ ${Number(cap.toFixed(3))}% · 130 天至多 2 笔，同标的 1 笔。收盘高于 200 日均线才考虑信号，次日收盘模拟买入。`
             : '原始仓位按初始资金固定分配，允许重复开仓。信号日收盘模拟买入。';
         const start = val('leapsGaStart'), end = val('leapsGaEnd');
+        const cutoff = $('leapsCutoff');
+        $('leapsCutoffLabel').hidden=!manual;
+        if (manual && start && end && end>start && !cutoff.dataset.edited) {
+            const point = new Date(+new Date(start) + Math.floor((new Date(end)-new Date(start))/86400000*2/3)*86400000);
+            const december = point.getUTCFullYear()+'-12-31';
+            cutoff.value = december<end ? december : point.toISOString().slice(0,10);
+        }
+        $('leapsRunNote').textContent = manual ? '先只取分界日及之前的行情。勾好规则，再看后面一段。' :
+            '按当时的成绩选出候选，再用下一段行情逐组比较。';
         const news = [];
         const foreign = selected.filter(s => /\.[A-Z]{2,3}$/i.test(s) && !/\.US$/i.test(s));
         if (foreign.length) news.push('只支持美股，请取消 '+foreign.join('、'));
-        if (selected.length < 4) news.push('少于四只，无法单独留一只做检验');
-        if (new Date(end)-new Date(start) < 1947*86400000) news.push('建议多选几年');
+        if (!manual && selected.length < 4) news.push('少于四只，无法单独留一只做检验');
+        if (manual && new Date(cutoff.value)-new Date(start) < 759*86400000) news.push('前段不足 760 天，只能做试算');
+        if (!manual && new Date(end)-new Date(start) < 1947*86400000) news.push('建议多选几年');
         if (end > $('leapsGaEnd').dataset.last) news.push('收盘行情截至 '+$('leapsGaEnd').dataset.last);
         if (document.querySelector('input[name="leapsGaCapitalMode"]:checked').value !== 'fixed') news.push('请在更多设置里选固定仓位');
         $('leapsV4Dates').hidden=start==='2018-01-01' && end===$('leapsGaEnd').dataset.last;
         $('leapsV4Sample').hidden=selected.length===example.length && example.every(s=>selected.includes(s));
-        $('leapsV4Hint').textContent = (guarded ? '自动选参用 V4.1，限制重复买入' : '自动选参用 V4.0，允许重复买入')+
+        $('leapsV4Hint').textContent = (guarded ? 'V4.1 限制重复买入' : 'V4.0 允许重复买入')+
             (news.length?'  ·  '+news.join('  ·  '):'');
         $('leapsV4Hint').classList.toggle('v4-warning', !!news.length);
     }
@@ -83,6 +98,8 @@ const LeapsV4 = (() => {
             end.dataset.follow = '1';
         }
         end.addEventListener('input', () => {end.dataset.follow = '0';});
+        $('leapsCutoff').addEventListener('input',e=>{e.target.dataset.edited='1';});
+        $('leapsCutoff').addEventListener('change',e=>{e.target.dataset.edited='1';});
         $('leapsV4Dates').addEventListener('click', () => {
             start.value='2018-01-01';
             end.value=end.dataset.last;
@@ -116,6 +133,15 @@ const LeapsV4 = (() => {
             }
         }
         if (val('leapsGaStart') >= val('leapsGaEnd')) throw new Error('结束日期要晚于开始日期');
+        if (val('leapsTicker').trim() && !$('leapsSymbolEntry').hidden)
+            throw new Error('先确认添加的股票，再运行。');
+        if ($('leapsPickFirst').checked) {
+            const cut=val('leapsCutoff');
+            if (!cut || new Date(cut)-new Date(val('leapsGaStart'))<7*86400000 || cut>=val('leapsGaEnd'))
+                throw new Error('选参至少需要 8 天，分界日要早于结束日期。');
+            if (val('leapsGaEnd')>$('leapsGaEnd').dataset.last)
+                throw new Error('结束日期请选 '+$('leapsGaEnd').dataset.last+' 或更早。');
+        }
     }
 
     function params(p) {
@@ -267,6 +293,15 @@ const LeapsV4 = (() => {
         const r=result.v4_report, cfg=result.config, t=r.training, wf=r.walk_forward;
         const time=elapsed ?? result.diagnostics.elapsed_ms;
         const lim=r.limits, pos=cfg.param_ranges.position_pct;
+        const explorer='<div class="lr-explorer" data-review-root></div>';
+        if (result.mode==='shortlist') {
+            return `<div class="v4-report">${explorer}
+                <section>${details('当时的筛选条件和分数',counts(t)+diagnostics(t,cfg,r))}</section>
+                <section>${details('核对前段行情和设置',coverage(r,cfg)+
+                    `<p>${text(cfg.algorithm_version)} · 种子 ${cfg.seed} · ${t.evaluated} 组 · 耗时 ${fmt(time/1000,1)} 秒</p>
+                    <p>配置 <code>${text(r.config_hash)}</code><br>行情 <code>${text(r.data_hash)}</code><br>候选池 <code>${text(r.pool_hash)}</code></p>`)}</section>
+            </div>`;
+        }
         const top=t.diagnostics[0], obs=wf.diagnostic_only;
         const valid = r.folds.filter(f => !f.diagnostic_only);
         const selectedTrades = valid.reduce((n,f) => n+f.test.trade_count, 0);
@@ -287,17 +322,17 @@ const LeapsV4 = (() => {
             <header><h3>程序自动选参，后来表现如何？</h3>${badge(r.status)}</header>
             <p class="v4-explain">${notes}</p>
             ${selectedTrades ? `<div class="v4-stats">
-              ${r.folds.map(f=>`<div><span>第 ${f.fold} 次检验收益</span><b>${f.diagnostic_only?'未选出':f.test.trade_count?change(f.test.total_roi):'没买入'}</b></div>`).join('')}
+              ${r.folds.map(f=>`<div><span>第 ${f.fold} 轮首选后来的收益</span><b>${f.diagnostic_only?'未选出':f.test.trade_count?change(f.test.total_roi):'没买入'}</b></div>`).join('')}
               <div><span>检验中从高点最多跌</span><b>${pct(selectedDD)}</b></div>
               <div><span>检验共买入</span><b>${selectedTrades} 次</b></div>
             </div>` : ''}
-            <p class="v4-note">${cfg.guarded?'V4.1 限制重复买入':'V4.0 允许重复买入'} · 用历史股价估算期权价格，已扣模拟成本。${fmt(time/1000,1)} 秒</p>
+            <p class="v4-note">${obs?'':changed?'两轮首选参数不同，分别从相同本金开始。':'两轮选中同一组参数，分别从相同本金开始。'}${cfg.guarded?'V4.1 限制重复买入':'V4.0 允许重复买入'} · 用历史股价估算期权价格，已扣模拟成本。${fmt(time/1000,1)} 秒</p>
             </section>`;
-        return `<div class="v4-report">${summary}
-            <section><h3>程序每次先选参数，再用下一段行情检验</h3>
+        return `<div class="v4-report">${summary}${explorer}
+            <section><details class="v4-audit"><summary>核对两轮自动选中的规则、交易和打分</summary>
                 <p>${obs?'没选出合格参数时只做试算。':changed?'两次选出了不同的参数。':'两次碰巧选中了同一组参数。'}每次都从 ${dollar(cfg.total_capital)} 重新开始。检验用 ${symbols(r.development_symbols)}。</p>
                 <div class="v4-pair">${r.folds.map(f=>fold(f,r,cfg)).join('')}</div>
-            </section>
+            </details></section>
             <section>${holdout(r,cfg)}</section>
             <section class="v4-history"><details><summary>查看并收藏 ${t.diagnostics.length} 组历史参数 · 收益仅来自选参时的旧行情</summary>
                 <p class="v4-explain">程序已看过上面两段检验的行情，又重新挑了一次。这里的收益不能算作前两次的检验成绩。</p>
@@ -316,7 +351,7 @@ const LeapsV4 = (() => {
                 <p>固定 IV 为 40% 的合成期权模型，未使用真实历史期权报价。${cfg.guarded?'信号收盘高于 200 日均线，下一交易日收盘模拟买入，130 天最多 2 笔、同标的 1 笔。此规则在观察 V4.0 的风险后制定。':'按信号日收盘价买入，可能连续加仓。'} 按初始资金比例投入，约 190 天到期，约 130 天退出，行权价约为入场价格的 1.1 倍。允许分数合约，期末剩余仓位按最后报价估值。</p>
                 <p>${wf.geometric_mean_roi==null?'':`两次检验的几何平均收益 ${pct(wf.geometric_mean_roi,true)}，没有年化。`}训练增长使用年化对数收益，回撤以比例计，正分按交易笔数收缩。不同子窗重置资金，交易路径可能与连续持有不同。</p>
                 <p>历史已被反复查看，存在选股和存活者偏差，不能当作未来独立验证。模型未还原波动率曲面、股息、点差、滑点和流动性，需新增样本与真实期权报价复核。</p>
-                <p>实际 ${result.total_evaluated} 组 / 预算 ${cfg.budget} 组（含邻居） · 训练模拟 ${result.diagnostics.training_simulations} 次 · 解释回放 ${result.diagnostics.training_detail_replays} 次 · 验证 ${result.diagnostics.fold_tests} 次 · 留出 ${result.diagnostics.holdout_tests} 次 · 计算 ${fmt(result.diagnostics.elapsed_ms/1000)} 秒</p>
+                <p>实际 ${result.total_evaluated} 组 / 预算 ${cfg.budget} 组（含邻居） · 训练模拟 ${result.diagnostics.training_simulations} 次 · 解释回放 ${result.diagnostics.training_detail_replays} 次 · 验证 ${result.diagnostics.fold_tests} 次 · 并排试算 ${result.diagnostics.comparison_tests} 次 · 留出 ${result.diagnostics.holdout_tests} 次 · 计算 ${fmt(result.diagnostics.elapsed_ms/1000)} 秒</p>
                 <p>配置 <code>${text(r.config_hash)}</code><br>行情 <code>${text(r.data_hash)}</code><br>候选池 <code>${text(r.pool_hash)}</code></p>`)}</section>
         </div>`;
     }
@@ -325,12 +360,14 @@ const LeapsV4 = (() => {
         window._leapsGaBest=null;
         window._leapsGaPop=[];
         window._leapsGaConfig=result.config;
+        review.unmount();
         $('leapsGaBest').innerHTML=html(result,elapsed);
         favorites.sync();
         $('leapsGaPopulation').replaceChildren();
         $('leapsGaResults').style.display='block';
+        review.mount($('leapsGaBest').querySelector('[data-review-root]'),result);
         $('leapsGaBest').scrollIntoView({block:'start',behavior:'instant'});
     }
-    return {example, init, refresh, validate, status, html, render};
+    return {example, init, refresh, validate, status, html, render, review};
 })();
 if (typeof module !== 'undefined') module.exports=LeapsV4;

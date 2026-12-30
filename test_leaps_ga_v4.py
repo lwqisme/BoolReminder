@@ -120,15 +120,60 @@ class ProtocolTests(unittest.TestCase):
         self.assertIsNone(result["best"])
         self.assertEqual(result["final_population"], [])
         self.assertEqual(r["sealed_symbols"], ["TSM.US"])
-        self.assertEqual([len(x[-1]) for x in Fake.calls], [24, 24, 24, 1, 24, 24, 1, 24, 24, 1, 1, 1])
-        self.assertEqual(Fake.calls[-3][:2], (START, BOUNDS[3][1]))  # diagnostic replay
-        for i, k in [(3, 2), (6, 3)]:
+        self.assertEqual([len(x[-1]) for x in Fake.calls], [24, 24, 24, 5, 5, 24, 24, 5, 5, 24, 24, 5, 1, 1])
+        self.assertEqual(Fake.calls[-3][:2], (START, BOUNDS[3][1]))
+        self.assertEqual(result["diagnostics"]["comparison_tests"], 8)
+        for i, k in [(4, 2), (8, 3)]:
+            fold = r["folds"][k - 2]
+            expected = [row["key"] for row in fold["training"]["diagnostics"]]
+            self.assertEqual(Fake.calls[i - 1][-1], expected)
+            self.assertEqual(Fake.calls[i][-1], expected)
+            self.assertEqual(fold["key"], expected[0])
+            self.assertEqual(list(fold["alternatives"]), expected[1:])
             self.assertEqual(Fake.calls[i][:2], BOUNDS[k])
             self.assertTrue(all(end < BOUNDS[k][0] for _, end, _, _ in Fake.calls[:i]))
         for item in Fake.calls[-2:]:
             self.assertEqual(item[:2], BOUNDS[4])
             self.assertEqual(item[-1], [r["frozen"]["key"]])
         json.dumps(result, allow_nan=False)
+
+    def test_explanations_reconcile_and_cannot_promote_runners_up(self):
+        original = self.fake()
+        for t in [f["training"] for f in original["folds"]] + [original["training"]]:
+            self.assertGreaterEqual(t["enough_variations"], t["counts"]["stable"])
+            for row in t["diagnostics"]:
+                proof = row["evidence"]
+                self.assertEqual(proof["active"], 24)
+                self.assertEqual(proof["risk_rank"], 1)  # tied risk for every rule
+                self.assertEqual(proof["profitable_windows"], len(row["train_blocks"]))
+                variants = proof["variations"]
+                self.assertEqual(len(variants), row["neighbor_count"])
+                self.assertEqual(sum(not x["reasons"] for x in variants), row["neighbor_passed"])
+                self.assertTrue(all(x["changed"] for x in variants))
+                if row["stable"]:
+                    self.assertAlmostEqual(sum(proof["points"].values()), row["plateau_score"])
+                else:
+                    self.assertIsNone(proof["points"])
+        simulate = v4._simulate
+
+        def extreme(prices, interval, pool, *args, **kwargs):
+            results = simulate(prices, interval, pool, *args, **kwargs)
+            if kwargs.get("curve") and len(pool) == 5 and interval in BOUNDS[2:4]:
+                for other in list(results.values())[1:]:
+                    other.update(total_roi=700, max_drawdown_pct=99, trade_count=200,
+                                 final_equity=80000)
+            return results
+
+        with patch.object(v4, "_simulate", side_effect=extreme):
+            rerun = self.fake()
+            for a, b in zip(original["folds"], rerun["folds"]):
+                self.assertNotEqual(a["alternatives"], b["alternatives"])
+                for k in ("key", "training", "test", "status", "reasons"):
+                    self.assertEqual(a[k], b[k])
+            for k in ("status", "walk_forward", "frozen", "holdout", "unseen_symbol_holdout"):
+                self.assertEqual(original[k], rerun[k])
+            Fake.wf_trades = 1
+            self.assertFalse(self.fake()["holdout_evaluated"])
 
     def test_future_and_unseen_cannot_affect_training_or_neighbors(self):
         before = self.fake()
@@ -166,6 +211,11 @@ class ProtocolTests(unittest.TestCase):
         self.assertEqual(r["training"]["counts"]["no_score"], 24)
         self.assertEqual(r["training"]["counts"]["no_trades"], 24)
         self.assertTrue(all(x["train_score"] is None for x in r["training"]["diagnostics"]))
+        for row in r["training"]["diagnostics"]:
+            self.assertEqual(row["evidence"]["active"], 0)
+            self.assertIsNone(row["evidence"]["return_rank"])
+            self.assertIsNone(row["evidence"]["risk_rank"])
+            self.assertIsNone(row["evidence"]["points"])
         self.assertEqual(r["training"]["counts"]["nonpositive_score"], 0)
         self.assertIsNone(r["holdout"])
         for pts in ([], [(START, float("nan"))], [(START, 1.)]*2):

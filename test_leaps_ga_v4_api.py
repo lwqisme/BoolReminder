@@ -58,6 +58,77 @@ class ApiTest(unittest.TestCase):
                 self.assertEqual(response.status_code, 400)
                 self.assertFalse(response.get_json()["success"])
 
+    def test_choose_first_fetches_prices_only_up_to_cutoff(self):
+        body = dict(self.body, mode="shortlist", total_capital=10000, end="2022-12-31", guarded=False)
+        with patch.object(v4, "_split_symbols", side_effect=AssertionError):
+            response = self.client.post(URL, json=body)
+        self.assertEqual(response.status_code, 200)
+        result = response.get_json()["result"]
+        self.assertEqual(result["mode"], "shortlist")
+        self.assertEqual(result["diagnostics"]["comparison_tests"], 0)
+        self.assertIsNone(result["best"])
+        report = result["v4_report"]
+        self.assertEqual(report["status"], "unverified")
+        self.assertEqual(report["development_symbols"], sorted(DATA))
+        self.assertEqual(report["sealed_symbols"], [])
+        self.assertFalse(report["holdout_evaluated"])
+        self.assertEqual(report["folds"], [])
+        self.assertNotIn("holdout", report)
+        self.assertIsNone(report["training"]["selected"])  # flat series, no buys
+        self.assertEqual(len(report["coverage"]["windows"]), 4)
+        self.assertEqual(report["coverage"]["windows"][-1]["end"], body["end"])
+        self.assertEqual(report["training"]["end"], body["end"])
+        fetches = ps.fetch_longbridge_daily_candles.call_args_list
+        self.assertEqual(len(fetches), len(DATA))
+        self.assertTrue(all(str(c.args[3]) == body["end"] for c in fetches))
+        for row in report["training"]["diagnostics"]:
+            self.assertTrue(all(d <= body["end"] for d, _ in row["training"]["nav_curve"]))
+
+    def test_batch_replay_matches_one_by_one_without_reselection(self):
+        base = dict(self.body, total_capital=17000, start="2023-01-01", end="2023-12-29")
+        for name in ("_pool", "_split_symbols", "_train", "_periods", "_selection_periods"):
+            self.enterContext(patch.object(v4, name, side_effect=AssertionError(name)))
+        for version in ("leaps-v4.0", "leaps-v4.1"):
+            rules = [dict(RULE, algorithm_version=version, params=dict(RULE["params"], cooldown_days=n))
+                     for n in (15, 5, 20, 10, 25)]
+            body = dict(base, mode="compare", rules=rules, trained_through="2022-12-31")
+            with patch.object(v4, "_simulate", wraps=v4._simulate) as sim:
+                response = self.client.post(URL, json=body)
+                self.assertEqual(response.status_code, 200, response.get_data(as_text=True)[:200])
+                sim.assert_called_once()
+                self.assertEqual(len(sim.call_args.args[2]), 5)
+            result = response.get_json()["result"]
+            self.assertEqual(result["mode"], "compare")
+            self.assertEqual(result["total_evaluated"], 5)
+            self.assertNotIn("best", result)
+            self.assertNotIn("v4_report", result)
+            self.assertEqual(result["benchmark"]["nav_curve"][0][1], 17000)
+            self.assertEqual(len(result["comparisons"]), 5)
+            for row, rule in zip(result["comparisons"], rules):
+                single = self.client.post(URL, json=dict(base, mode="replay", rule=rule)).get_json()["result"]
+                self.assertEqual(row["params"], rule["params"])
+                self.assertEqual(row["metrics"], single["metrics"])
+                self.assertEqual(single["config"], result["config"])
+                self.assertEqual(single["data_hash"], result["data_hash"])
+
+    def test_reject_broken_selection_or_overlap_before_fetch(self):
+        body = dict(self.body, mode="compare", rules=[RULE], total_capital=10000,
+                    start="2023-01-01", end="2023-12-29", trained_through="2022-12-31")
+        cases = [dict(mode="shortlist"), dict(mode="replay"), dict(rule=RULE), dict(price_only=True),
+                 dict(trained_through=None), dict(trained_through="2023-01-01"), dict(start="2023-01-02"),
+                 dict(engine_version="v2"), dict(capital_mode="unlimited"), dict(total_capital=False)]
+        for rules in ([], None, [RULE, RULE], [RULE]*6, [RULE, {}], RULE,
+                      [RULE, dict(RULE, cost_bps=0)], [RULE, dict(RULE, max_drawdown_limit=30)],
+                      [RULE, dict(RULE, algorithm_version="leaps-v4.1")]):
+            cases.append(dict(rules=rules))
+        for change in cases:
+            with self.subTest(change=change):
+                self.assertEqual(self.client.post(URL, json={**body, **change}).status_code, 400)
+        ps.build_longbridge_quote_context.assert_not_called()
+        missing = self.client.post(URL, json=dict(body, symbols=["QQQ.US", "MISSING.US"]))
+        self.assertEqual(missing.status_code, 400)
+        self.assertIn("MISSING.US", missing.get_json()["message"])
+
     def test_bookmark_does_not_search_split_or_inherit_current_engine_settings(self):
         body = dict(self.body, mode="replay", total_capital=23000, start=str(DAYS[420]), end=str(DAYS[420]))
         for method in ("_pool", "_train", "_split_symbols", "_periods"):
@@ -126,6 +197,10 @@ class ApiTest(unittest.TestCase):
         self.assertIn('leapsV2Preview:', page)
         self.assertIn('leaps_ga_v4.js', page)
         self.assertLess(page.index('leaps_ga_favorites.js'), page.index('leaps_ga_v4.js'))
+        self.assertLess(page.index('leaps_ga_review.js'), page.index('leaps_ga_v4.js'))
+        self.assertIn('leaps_ga_review.css', page)
+        self.assertIn('id="leapsPickFirst"', page)
+        self.assertIn('id="leapsCutoff"', page)
         self.assertIn('id="leapsFavorites"', page)
         self.assertIn('id="leapsReplayResults"', page)
         for engine in ('python', 'worker', 'v2', 'v3'):

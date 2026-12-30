@@ -22,6 +22,7 @@ MAX_CANDIDATES = 450
 MIN_DAYS, MIN_SESSIONS, WARMUP = 190, 120, 121
 MIN_NEIGHBORS, PASS_FRACTION = 4, .60
 MIN_TRAIN, MIN_WF, MIN_HOLDOUT = 6, 4, 2
+SHORTLIST_SIZE = 5
 
 
 def _digest(obj):
@@ -35,6 +36,15 @@ def _periods(start, end):
         raise ValueError("V4 需要至少 8 个日历日，最长 30 年。建议从 2018 年开始。")
     dev = 3 * days // 4
     edges = [start + (i * dev // 4) * DAY for i in range(5)] + [end + DAY]
+    return [(a, b - DAY) for a, b in zip(edges, edges[1:])]
+
+
+def _selection_periods(start, end):
+    """Custom history stops at the user's cutoff. No reserved test is evaluated here."""
+    days = (end - start).days + 1
+    if not 8 <= days <= 365 * 30:
+        raise ValueError("自选分界日前至少需要 8 个日历日，最长 30 年")
+    edges = [start + (i * days // 4) * DAY for i in range(5)]
     return [(a, b - DAY) for a, b in zip(edges, edges[1:])]
 
 
@@ -91,6 +101,11 @@ def _growth(metrics, capital, bounds):
     return math.log(max(metrics["final_equity"] / capital, 1e-12)) / _years(bounds)
 
 
+def _weighted_terms(g, mid, dd, downside):
+    # Single source for both the historical ranking and its visual explanation.
+    return .75 * g + .25 * mid, -.5 * dd, -.25 * downside
+
+
 def _score(full, blocks, capital, bounds):
     """All growth and risk terms are fractions, never percentage points."""
     active = [_growth(m, capital, b) for m, b in zip(blocks, bounds) if m["trade_count"]]
@@ -100,7 +115,10 @@ def _score(full, blocks, capital, bounds):
     mid = median(active) if active else None
     downside = (math.sqrt(sum(min(x - mid, 0.) ** 2 for x in active) / len(active))
                 if active else None)
-    raw = .75 * g + .25 * mid - .5 * dd - .25 * downside if active and n else None
+    raw = None
+    if active and n:
+        growth, risk, dispersion = _weighted_terms(g, mid, dd, downside)
+        raw = growth + risk + dispersion
     shrink = n / (n + 4) if raw is not None and raw > 0 else 1.
     return dict(g_full=g, g_med=mid, drawdown=dd, downside_dispersion=downside,
                 active_windows=len(active), raw_score=raw, shrink=shrink,
@@ -169,7 +187,7 @@ def _coverage_reasons(coverage, names, indices):
     return reasons
 
 
-def _benchmark(data, bounds):
+def _benchmark(data, bounds, *, capital=None):
     """Buy equal-dollar slices once, not a daily rebalanced average of percent returns."""
     start, end = bounds
     updates = {}
@@ -182,13 +200,18 @@ def _benchmark(data, bounds):
         if first is None:
             return None
     marks = dict.fromkeys(data, 1.)
-    peak, dd = 1., 0.
+    peak, dd, curve = 1., 0., []
     for d in sorted(updates):
         marks.update(updates[d])
         value = sum(marks.values()) / len(marks)
         peak = max(peak, value)
         dd = max(dd, 1 - value / peak)
-    return {"total_roi": round((value - 1) * 100, 2), "max_drawdown_pct": round(dd * 100, 2)}
+        if capital is not None:
+            curve.append([d.isoformat(), round(value * capital, 2)])
+    result = {"total_roi": round((value - 1) * 100, 2), "max_drawdown_pct": round(dd * 100, 2)}
+    if capital is not None:
+        result["nav_curve"] = curve
+    return result
 
 
 class Evaluator(BaseEvaluator):
@@ -330,10 +353,28 @@ class ReplayRule:
         return cls(LeapsIndividual(**p), version, cost, limit)
 
 
-def replay_leaps_v4(series, rule, *, start, end, complete_through, capital):
-    """One continuous, fixed-rule simulation over every requested ticker. No selection."""
-    if not isinstance(rule, ReplayRule):
-        raise ValueError("请选择一组已收藏参数")
+def _check_group(rules):
+    if not isinstance(rules, list) or not 1 <= len(rules) <= SHORTLIST_SIZE or not all(
+            isinstance(r, ReplayRule) for r in rules):
+        raise ValueError("请选择 1 至 5 组固定参数")
+    if len({(r.algorithm_version, r.cost_bps, r.max_drawdown_limit) for r in rules}) != 1:
+        raise ValueError("对比时仓位规则、成本和回撤筛选线须相同")
+    if len({r.individual.key for r in rules}) != len(rules):
+        raise ValueError("对比参数重复")
+
+
+def parse_comparison_rules(raw):
+    if not isinstance(raw, list) or not 1 <= len(raw) <= SHORTLIST_SIZE:
+        raise ValueError("请选择 1 至 5 组固定参数")
+    rules = [ReplayRule.parse(r) for r in raw]
+    _check_group(rules)
+    return rules
+
+
+def compare_leaps_v4(series, rules, *, start, end, complete_through, capital):
+    """Independent cash accounts on identical quotes. Keep input order, never pick a winner."""
+    _check_group(rules)
+    rule = rules[0]
     if type(capital) not in (int, float) or not 1 <= capital <= 1e12:
         raise ValueError("请输入有效的回放本金")
     if start.year < 1970 or end.year >= 9999 or not 0 <= (end - start).days <= 365 * 30:
@@ -344,19 +385,28 @@ def replay_leaps_v4(series, rule, *, start, end, complete_through, capital):
     guarded = rule.algorithm_version == GUARDED_VERSION
     data = _market_data(series, start, end, complete_through)
     coverage = _coverage(data, [interval], complete_through, TREND_SESSIONS if guarded else WARMUP)
-    individual = rule.individual
-    metrics = _simulate(data, interval, {individual.key: individual}, capital, rule.cost_bps,
-                        curve=True, guarded=guarded)[individual.key]
+    fixed = {r.individual.key: r.individual for r in rules}
+    metrics = _simulate(data, interval, fixed, capital, rule.cost_bps, curve=True, guarded=guarded)
     return dict(
-        mode="replay", total_evaluated=1,
+        mode="compare", total_evaluated=len(fixed),
         config=dict(engine_version="v4", algorithm_version=rule.algorithm_version, guarded=guarded,
                     symbols=sorted(data), start=start.isoformat(), end=end.isoformat(),
                     total_capital=capital, cost_bps=rule.cost_bps,
                     max_drawdown_limit=rule.max_drawdown_limit),
-        params=individual.to_params_dict(), metrics=metrics, benchmark=_benchmark(data, interval),
+        comparisons=[dict(key=k, params=ind.to_params_dict(), metrics=metrics[k]) for k, ind in fixed.items()],
+        benchmark=_benchmark(data, interval, capital=capital),
         coverage=coverage["symbols"], completed_through=complete_through.isoformat(),
         data_hash=_digest(data),
     )
+
+
+def replay_leaps_v4(series, rule, *, start, end, complete_through, capital):
+    """Single bookmark, preserving the original response fields."""
+    out = compare_leaps_v4(series, [rule], start=start, end=end, complete_through=complete_through,
+                          capital=capital)
+    item = out.pop("comparisons")[0]
+    out["benchmark"].pop("nav_curve", None)
+    return dict(out, mode="replay", metrics=item["metrics"], params=item["params"])
 
 
 def _train(pool, adjacency, full, blocks, bounds, capital, limit, coverage_issues):
@@ -408,6 +458,32 @@ def _train(pool, adjacency, full, blocks, bounds, capital, limit, coverage_issue
                 row["train_worst_drawdown"], row["key"])
 
     ranking = sorted(rows.values(), key=order)
+    # Explanations are derived AFTER sorting and from these same, historical results only.
+    active = [row for row in ranking if row["training"]["trade_count"]]
+    for row in ranking[:SHORTLIST_SIZE]:
+        m = row["training"]
+        points = None
+        if row["stable"]:
+            c = row["components"]
+            growth, risk, dispersion = _weighted_terms(
+                c["g_full"], c["g_med"], c["drawdown"], c["downside_dispersion"])
+            points = dict(growth=growth / 2, risk=risk / 2, dispersion=dispersion / 2,
+                          trade_discount=(row["train_score"] - c["raw_score"]) / 2,
+                          similar=row["neighbor_median_score"] / 2)
+        row["evidence"] = dict(
+            active=len(active), points=points,
+            return_rank=1 + sum(p["training"]["total_roi"] > m["total_roi"] for p in active)
+            if m["trade_count"] else None,
+            risk_rank=1 + sum(p["train_worst_drawdown"] < row["train_worst_drawdown"] for p in active)
+            if m["trade_count"] else None,
+            profitable_windows=sum(b["total_roi"] > 0 and b["trade_count"] > 0 for b in row["train_blocks"]),
+            variations=[dict(
+                changed={k: v for k, v in other["params"].items() if row["params"][k] != v},
+                total_roi=other["training"]["total_roi"], worst_dd=other["train_worst_drawdown"],
+                trade_count=other["training"]["trade_count"], reasons=other["training_reasons"],
+                score=other["train_score"])
+                for other in (rows[k] for k in adjacency[row["key"]])],
+        )
     reasons = list(coverage_issues)
     status = "insufficient" if reasons else "passed"
     if not counts["stable"]:
@@ -429,9 +505,10 @@ def _train(pool, adjacency, full, blocks, bounds, capital, limit, coverage_issue
              "few_neighbors", "isolated", "stable")
     return dict(status=status, reasons=reasons, start=bounds[0][0].isoformat(),
                 end=bounds[-1][1].isoformat(), evaluated=len(rows),
+                enough_variations=sum(len(v) >= MIN_NEIGHBORS for v in adjacency.values()),
                 counts={name: counts[name] for name in names},
                 selected=ranking[0]["key"] if status == "passed" else None,
-                diagnostics=ranking[:5])
+                diagnostics=ranking[:SHORTLIST_SIZE])
 
 
 def _verdict(metrics, limit, min_trades, problems=(), *, require_profit=True):
@@ -477,7 +554,8 @@ def _walk_forward(folds, capital, limit):
 
 def evolve_leaps_parameters_v4(series, config=None, param_ranges=None, *,
                                min_entry_date=None, end_date=None, complete_through=None,
-                               cost_bps=100., max_drawdown_limit=40., guarded=False):
+                               cost_bps=100., max_drawdown_limit=40., guarded=False,
+                               shortlist_only=False):
     """Run one predeclared experiment. No preset, broker, file or global RNG writes."""
     started = perf_counter()
     config = config or LeapsEvolutionConfig()
@@ -498,10 +576,12 @@ def evolve_leaps_parameters_v4(series, config=None, param_ranges=None, *,
     end = end_date or max(pts[-1][0] for pts in series.values())
     if start.year < 1970 or end.year >= 9999:
         raise ValueError("V4 日期范围无效")
-    periods = _periods(start, end)
+    periods = (_selection_periods if shortlist_only else _periods)(start, end)
     complete = complete_through or end
+    if shortlist_only and end > complete:
+        raise ValueError("选参截止日不能晚于最近已收盘交易日")
     data = _market_data(series, start, end, complete)
-    development, sealed = _split_symbols(data)
+    development, sealed = (sorted(data), []) if shortlist_only else _split_symbols(data)
     dev = {s: data[s] for s in development}
     warmup = TREND_SESSIONS if guarded else WARMUP
     coverage = _coverage(data, periods, complete, warmup)
@@ -525,8 +605,29 @@ def evolve_leaps_parameters_v4(series, config=None, param_ranges=None, *,
                symbols=sorted(data))
     bench = {"cash": {"total_roi": 0., "max_drawdown_pct": 0.}}
     blocks, folds = [], []
+    detail_count = 0
+
+    def package(report):
+        report.update(
+            development_symbols=development, sealed_symbols=sealed, coverage=coverage,
+            benchmarks=bench, folds=folds, config_hash=_digest(cfg), data_hash=_digest(data),
+            pool_hash=_digest(list(pool)),
+            limits=dict(min_train=MIN_TRAIN, min_wf=MIN_WF, min_holdout=MIN_HOLDOUT,
+                        min_neighbors=MIN_NEIGHBORS, neighbor_fraction=PASS_FRACTION,
+                        min_days=MIN_DAYS, min_sessions=MIN_SESSIONS, warmup=warmup))
+        # Never surface a research candidate through the legacy live-preset fields.
+        return dict(config=cfg, v4_report=report, total_evaluated=len(pool), best=None,
+                    final_population=[], snapshots=[], filtered_entries=[],
+                    diagnostics=dict(training_simulations=len(pool) * (5 if shortlist_only else 7),
+                                     training_detail_replays=detail_count, fold_tests=len(folds),
+                                     comparison_tests=sum(len(f["alternatives"]) for f in folds),
+                                     holdout_tests=int(bool(report.get("holdout"))) +
+                                     int(bool(report.get("unseen_symbol_holdout"))),
+                                     elapsed_ms=round((perf_counter() - started) * 1000, 2)))
+
     # A test window is only promoted to training data in the NEXT fold.
     def train(k):
+        nonlocal detail_count
         while len(blocks) < k:
             i = len(blocks)
             blocks.append(_simulate(dev, periods[i], pool, capital, cost_bps, guarded=guarded))
@@ -535,15 +636,34 @@ def evolve_leaps_parameters_v4(series, config=None, param_ranges=None, *,
         full = _simulate(dev, interval, pool, capital, cost_bps, guarded=guarded)
         report = _train(pool, graph, full, blocks, periods[:k], capital, max_drawdown_limit,
                         _coverage_reasons(coverage, development, range(k)))
-        report["benchmark"] = _benchmark(dev, interval)
+        report["benchmark"] = _benchmark(dev, interval, capital=capital)
+        # Rank first. Only then build the historical charts for this frozen list.
+        picks = {row["key"]: pool[row["key"]] for row in report["diagnostics"]}
+        details = _simulate(dev, interval, picks, capital, cost_bps, curve=True, guarded=guarded)
+        detail_count += len(picks)
+        for row in report["diagnostics"]:
+            replay = details[row["key"]]
+            for field in ("nav_curve", "activity"):
+                if field in replay:
+                    row["training"][field] = replay[field]
         return report
+
+    if shortlist_only:
+        # In the two-request manual experiment even the price request ends at the cutoff.
+        cfg["mode"] = "shortlist"
+        return dict(package(dict(status="unverified", training=train(4), frozen=None,
+                                 holdout_evaluated=False)), mode="shortlist")
 
     for k in (2, 3):
         training = train(k)
         # When no candidate qualifies, observe the pre-ranked train diagnostic
         # on the next development window. It cannot qualify or open the holdout.
         key = training["selected"] or training["diagnostics"][0]["key"]
-        test = _simulate(dev, periods[k], {key: pool[key]}, capital, cost_bps, curve=True, guarded=guarded)[key]
+        # All displayed candidates use the same next period. Only the original first
+        # choice can affect the verdict or unlock the one-candidate final holdout.
+        fixed = {row["key"]: pool[row["key"]] for row in training["diagnostics"]}
+        observed = _simulate(dev, periods[k], fixed, capital, cost_bps, curve=True, guarded=guarded)
+        test = observed.pop(key)
         issues = _coverage_reasons(coverage, development, [k])
         status, reasons = _verdict(test, max_drawdown_limit, 1, issues, require_profit=False)
         if not training["selected"]:
@@ -551,17 +671,10 @@ def evolve_leaps_parameters_v4(series, config=None, param_ranges=None, *,
             status = "failed" if "failed" in (training["status"], status) else "insufficient"
         folds.append(dict(fold=k - 1, training=training, key=key, test=test, test_window=f"W{k + 1}",
                           status=status, reasons=reasons, diagnostic_only=not training["selected"],
-                          benchmark=_benchmark(dev, periods[k])))
+                          alternatives=observed, benchmark=_benchmark(dev, periods[k], capital=capital)))
     wf = _walk_forward(folds, capital, max_drawdown_limit)
     final = train(4)
-    # Replay one already-ranked training row to explain capital use. This is
-    # display-only and does not inspect any prices from H.
-    top = final["diagnostics"][0]
-    if top["training"]["trade_count"] and "nav_curve" not in top["training"]:
-        pick = top["key"]
-        explain = _simulate(dev, (start, periods[3][1]), {pick: pool[pick]}, capital, cost_bps,
-                            curve=True, guarded=guarded)[pick]
-        final["activity"] = explain.get("activity")
+    final["activity"] = final["diagnostics"][0]["training"].get("activity")
     frozen = None
     holdout = unseen = None
     status, reasons = wf["status"], wf["reasons"].copy()
@@ -581,7 +694,7 @@ def evolve_leaps_parameters_v4(series, config=None, param_ranges=None, *,
             problems = _coverage_reasons(coverage, names, [4])
             verdict, why = _verdict(metrics, max_drawdown_limit, MIN_HOLDOUT, problems)
             return dict(key=key, symbols=names, status=verdict, reasons=why,
-                        benchmark=_benchmark(cohort, periods[4]), **metrics)
+                        benchmark=_benchmark(cohort, periods[4], capital=capital), **metrics)
 
         holdout = test_frozen(development)
         unseen = test_frozen(sealed) if sealed else None
@@ -596,19 +709,6 @@ def evolve_leaps_parameters_v4(series, config=None, param_ranges=None, *,
         else:
             status = "passed"
 
-    report = dict(status=status, reasons=reasons, development_symbols=development,
-                  sealed_symbols=sealed, coverage=coverage, benchmarks=bench,
-                  folds=folds, walk_forward=wf, training=final, frozen=frozen,
-                  holdout_evaluated=holdout is not None, holdout=holdout,
-                  unseen_symbol_holdout=unseen, skip_reason=skip,
-                  config_hash=_digest(cfg), data_hash=_digest(data), pool_hash=_digest(list(pool)),
-                  limits=dict(min_train=MIN_TRAIN, min_wf=MIN_WF, min_holdout=MIN_HOLDOUT,
-                              min_neighbors=MIN_NEIGHBORS, neighbor_fraction=PASS_FRACTION,
-                              min_days=MIN_DAYS, min_sessions=MIN_SESSIONS, warmup=warmup))
-    # Never expose a research candidate through the legacy live-preset result fields.
-    return dict(config=cfg, v4_report=report, total_evaluated=len(pool), best=None,
-                final_population=[], snapshots=[], filtered_entries=[],
-                diagnostics=dict(training_simulations=len(pool) * 7,
-                                 training_detail_replays=int(bool(top["training"]["trade_count"])), fold_tests=2,
-                                 holdout_tests=int(bool(holdout)) + int(bool(unseen)),
-                                 elapsed_ms=round((perf_counter() - started) * 1000, 2)))
+    return package(dict(status=status, reasons=reasons, walk_forward=wf, training=final,
+                        frozen=frozen, holdout_evaluated=holdout is not None, holdout=holdout,
+                        unseen_symbol_holdout=unseen, skip_reason=skip))

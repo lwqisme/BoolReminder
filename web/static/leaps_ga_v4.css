@@ -78,7 +78,7 @@ body[data-leaps-preview] #leapsGaMainPanel:before { display:none; }
 .v4-numbers { grid-template-columns:repeat(3,minmax(0,1fr)); margin:12px 0; }
 .v4-numbers strong { font-size:19px; }
 .v4-dates { display:flex; gap:6px; justify-content:space-between; font-size:11px; }
-.v4-report svg { display:block; width:100%; height:76px; background:#f6f9fb; border-radius:6px; }
+.v4-report svg[viewBox="0 0 360 66"] { display:block; width:100%; height:76px; background:#f6f9fb; border-radius:6px; }
 .v4-report details { min-width:0; border-top:1px solid #e3eaf0; margin-top:10px; }
 .v4-report summary { padding:9px 0; color:#244e6b; cursor:pointer; font-size:13px; font-weight:600; }
 .v4-report summary:focus-visible, .v4-scroll:focus-visible { outline:2px solid var(--blue); }

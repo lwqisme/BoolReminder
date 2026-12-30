@@ -8976,7 +8976,8 @@ def strategy_parameter_lab_page():
     from drawdown.leaps_ga_sessions import last_complete_session
     static_dir = Path(__file__).parent / "static"
     v4_assets = b"".join((static_dir / asset).read_bytes() for asset in
-                         ("leaps_ga_v4.js", "leaps_ga_favorites.js", "leaps_ga_v4.css"))
+                         ("leaps_ga_v4.js", "leaps_ga_favorites.js", "leaps_ga_v4.css",
+                          "leaps_ga_review.js", "leaps_ga_review.css"))
     response = app.make_response(render_template(
         "strategy_parameter_lab.html",
         leaps_preview=app.config.get("LEAPS_PREVIEW", False),
@@ -10585,15 +10586,25 @@ def api_strategy_lab_parameter_lab_leaps_ga_evolve():
         start_date = date_cls.fromisoformat(start_str)
         end_date = date_cls.fromisoformat(end_str)
 
-        replay_rule = None
-        if payload.get("mode") == "replay" or "rule" in payload:
-            if (payload.get("engine_version") != "v4" or payload.get("mode") != "replay"
-                    or payload.get("price_only") or payload.get("capital_mode", "fixed") != "fixed"):
-                return _json_error("请使用 V4 固定参数回放", 400)
-            from drawdown.leaps_option_ga_v4 import ReplayRule
-            replay_rule = ReplayRule.parse(payload.get("rule"))
+        mode = payload.get("mode")
+        if payload.get("engine_version") == "v4" and mode not in (None, "shortlist", "compare", "replay"):
+            return _json_error("未知的 V4 实验类型", 400)
+        if mode in ("shortlist", "replay", "compare") or "rule" in payload or "rules" in payload:
+            if (payload.get("engine_version") != "v4" or payload.get("price_only")
+                    or payload.get("capital_mode", "fixed") != "fixed"
+                    or ("rule" in payload) != (mode == "replay")
+                    or ("rules" in payload) != (mode == "compare")):
+                return _json_error("请检查 V4 选参或回放设置", 400)
             if type(payload.get("total_capital")) not in (int, float) or not 1 <= payload["total_capital"] <= 1e12:
                 return _json_error("请输入有效的回放本金", 400)
+        if mode == "replay":
+            from drawdown.leaps_option_ga_v4 import ReplayRule
+            replay_rule = ReplayRule.parse(payload["rule"])
+        elif mode == "compare":
+            from drawdown.leaps_option_ga_v4 import parse_comparison_rules
+            if start_date.year < 1970 or payload.get("trained_through") != (start_date - timedelta(days=1)).isoformat():
+                return _json_error("检验须从选参截止日的下一天开始", 400)
+            fixed_rules = parse_comparison_rules(payload["rules"])
 
         # GA config
         ga_config = LeapsEvolutionConfig(
@@ -10624,7 +10635,9 @@ def api_strategy_lab_parameter_lab_leaps_ga_evolve():
                 return _json_error("V4 请使用已有行情的日期，不能用未来区间做回放", 400)
             if start_date.year < 1970 or not 0 <= (end_date - start_date).days <= 365 * 30:
                 return _json_error("请检查日期，区间最长 30 年", 400)
-            if not replay_rule and (end_date - start_date).days < 7:
+            if mode in ("shortlist", "compare") and end_date > complete_through:
+                return _json_error("分界日和检验结束日请选已收盘的日期", 400)
+            if mode not in ("replay", "compare") and (end_date - start_date).days < 7:
                 return _json_error("开始进化需要至少 8 个日历日，也可以用收藏的参数回放短区间", 400)
             if len(symbols) > 25 or any(not isinstance(s, str) or not s.strip() for s in raw_symbols):
                 return _json_error("V4 需要 1 至 25 个美股代码", 400)
@@ -10686,12 +10699,14 @@ def api_strategy_lab_parameter_lab_leaps_ga_evolve():
                 "failed_symbols": failed_symbols,
             })
 
-        if replay_rule is not None:
+        if mode in ("replay", "compare"):
             if failed_symbols:
                 return _json_error("以下股票缺少行情，本次没有运行 " + ", ".join(failed_symbols), 400)
-            from drawdown.leaps_option_ga_v4 import replay_leaps_v4
-            result = replay_leaps_v4(price_series_by_symbol, replay_rule, start=start_date, end=end_date,
-                                     complete_through=complete_through, capital=ga_config.total_capital)
+            from drawdown.leaps_option_ga_v4 import compare_leaps_v4, replay_leaps_v4
+            options = dict(start=start_date, end=end_date, complete_through=complete_through,
+                           capital=ga_config.total_capital)
+            result = (compare_leaps_v4(price_series_by_symbol, fixed_rules, **options) if mode == "compare"
+                      else replay_leaps_v4(price_series_by_symbol, replay_rule, **options))
             return _json_response_with_optional_gzip({
                 "success": True, "result": result,
                 "elapsed_ms": round((time.perf_counter() - started) * 1000, 3),
@@ -10734,6 +10749,7 @@ def api_strategy_lab_parameter_lab_leaps_ga_evolve():
                 cost_bps=float(payload.get("cost_bps", 100.0)),
                 max_drawdown_limit=float(payload.get("max_drawdown_limit", 40.0)),
                 guarded=payload.get("guarded", True),
+                shortlist_only=mode == "shortlist",
             )
         elif engine_version == "v3":
             from drawdown.leaps_option_ga_v3 import evolve_leaps_parameters_v3

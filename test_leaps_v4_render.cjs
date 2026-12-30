@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const {html} = require('./web/static/leaps_ga_v4.js');
+const {html,review} = require('./web/static/leaps_ga_v4.js');
 const favorites = require('./web/static/leaps_ga_favorites.js');
 const id = '4.0~100~40~15~touch~20~100~40~90~80~50~10~10';
 const rule = favorites.decode(id);
@@ -16,7 +16,8 @@ for (const bad of [id+'~10',null,'',id.replace('touch','<img>'),id.replace('touc
 assert.deepEqual(favorites.tickers('nvda，aapl.us、 NVDA QQQ'),['NVDA.US','AAPL.US','QQQ.US']);
 assert.deepEqual(favorites.tickers('QQQ 0700.HK'),[]);
 assert.deepEqual(favorites.tickers('<img>'),[]);
-const reports = JSON.parse(fs.readFileSync(0, 'utf8')).map(r => html(r, 2500));
+const raw = JSON.parse(fs.readFileSync(0, 'utf8'));
+const reports = raw.map(r => html(r, 2500));
 const [empty, passed, failed] = reports;
 for (const h of reports) {
     assert(!/undefined|NaN|<img|onclick|存为预设|\[object Object\]/.test(h));
@@ -35,3 +36,66 @@ assert(empty.includes('没买入') && empty.includes('不排名') && empty.inclu
 assert(!empty.includes('这次选中的规则'));
 assert(passed.includes('通过本次检验') && passed.includes('这次选中的规则') && passed.includes('时间留出'));
 assert(failed.includes('未通过检验') && failed.includes('试算用的规则'));
+
+// Exercise every candidate and view. The presentation cannot change the selection order.
+for (const result of raw) {
+    const before = JSON.stringify(result);
+    const s = review.context(result);
+    assert.equal(s.rounds.length,3);
+    for (const [i,stage] of s.rounds.entries()) {
+        const rankings = stage.train.diagnostics;
+        s.step = i;
+        assert.equal(Object.keys(stage.results).length, i<2?5:Number(result.v4_report.holdout_evaluated));
+        for (const [j,row] of rankings.entries()) {
+            s.index = j;
+            for (const tab of ['reason','compare','pnl']) {
+                s.tab = tab;
+                const page = review.html(s);
+                assert(!/undefined|NaN|<img|onclick|存为预设|\[object Object\]/.test(page));
+                assert.equal(page.match(/data-index="/g).length,rankings.length);
+                assert(page.includes('完整买卖规则') && page.includes('横向对比'));
+                if (!row.training.trade_count) assert(page.includes('没有买入') && !page.includes('class="lr-rank"'));
+                if (tab==='reason' && review.contrast(stage,row,j)) {
+                    const c = review.contrast(stage,row,j);
+                    assert(Math.abs(c.difference-c.values.reduce((a,v)=>a+v.gap,0))<1e-10);
+                    assert.equal(page.match(/class="lr-factor"/g).length,5);
+                }
+                if (i===2 && !result.v4_report.holdout_evaluated) assert(page.includes('最后一段未开启'));
+            }
+        }
+    }
+    assert.equal(JSON.stringify(result),before);
+}
+assert.equal(review.spread({trade_count:4,total_roi:48.16},{total_roi:72.08}),-23.92);
+assert.equal(review.spread({trade_count:0,total_roi:0},{total_roi:-40}),null);
+assert.equal(review.spread({trade_count:4,total_roi:4},null),null);
+assert.deepEqual(review.amounts({activity:{purchases:[
+    {symbol:'A',pnl:-3.12,open_pct:30},{symbol:'A',pnl:4.21,open_pct:0}
+]}},['A','B']),[{symbol:'A',pnl:1.09,count:2,open:1},{symbol:'B',pnl:0,count:0,open:0}]);
+
+// Blank future up to explicit selection. Reject stale, reordered or changed comparisons.
+const manual = review.context({...raw[1],mode:'shortlist',requestedEnd:'2024-07-01'});
+const stage = manual.rounds[0];
+const [a,b,c] = stage.train.diagnostics;
+assert(!review.html(manual).includes('后来收益'));
+manual.chosen.clear();
+assert.throws(()=>review.lockedPayload(manual));
+manual.chosen.add(c.key);
+manual.chosen.add(b.key);
+const payload=review.lockedPayload(manual);
+assert.equal(payload.trained_through,stage.train.end);
+assert.equal(Date.parse(payload.start)-Date.parse(stage.train.end),86400000);
+assert.deepEqual(payload.rules.map(x=>x.params),[b.params,c.params]);
+const after={mode:'compare',config:{...manual.result.config,start:payload.start,end:payload.end},
+    comparisons:[b,c].map(r=>({key:r.key,params:r.params,metrics:{...r.training,total_roi:r===c?500:1}}))};
+assert.throws(()=>review.accept(manual,{...after,config:{...after.config,start:stage.train.end}}));
+assert.throws(()=>review.accept(manual,{...after,config:{...after.config,total_capital:70000}}));
+assert.throws(()=>review.accept(manual,{...after,comparisons:after.comparisons.slice().reverse()}));
+assert.throws(()=>review.accept(manual,{...after,comparisons:[{...after.comparisons[0],params:a.params},after.comparisons[1]]}));
+review.accept(manual,after);
+assert.equal(manual.index,1);
+assert(!stage.results[a.key] && stage.locked);
+assert.deepEqual(Object.keys(stage.results),[b.key,c.key]);
+assert(review.html(manual).includes('未勾选'));
+assert.throws(()=>review.lockedPayload(manual));
+assert.throws(()=>review.accept(manual,after));
