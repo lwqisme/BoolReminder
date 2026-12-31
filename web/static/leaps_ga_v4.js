@@ -30,8 +30,15 @@ const LeapsV4 = (() => {
     const details = (title, content) => `<details><summary>${title}</summary>${content}</details>`;
     const symbols = list => list.map(text).join('、') || '无';
     const review = (typeof module==='undefined' ? LeapsReview : require('./leaps_ga_review.js')).create({
-        text,fmt,pct,range,dollar,change,score,details,table,params,purchases,favorites,why,symbols
+        text,fmt,pct,range,dollar,change,score,details,table,params,purchases,favorites,why,symbols,status
     });
+    function completion(result) {
+        const screen=result.v4_report.fixed?.screens.all;
+        if (!screen) return '已完成 · '+status(result.v4_report.status);
+        const n=screen.diagnostics.length;
+        return !n?'未找到满足全部条件的固定规则':result.mode==='shortlist'?
+            `已列出 ${n} 组，等待你勾选`:`已完成 · 固定规则榜 ${n} 组`;
+    }
 
     function refresh() {
         const v4 = active() === 'v4';
@@ -58,8 +65,13 @@ const LeapsV4 = (() => {
             const december = point.getUTCFullYear()+'-12-31';
             cutoff.value = december<end ? december : point.toISOString().slice(0,10);
         }
-        $('leapsRunNote').textContent = manual ? '先只取分界日及之前的行情。勾好规则，再看后面一段。' :
-            '按当时的成绩选出候选，再用下一段行情逐组比较。';
+        $('leapsRunNote').textContent = manual ? '先取分界日及以前的行情。勾好规则，再看后面一段。' :
+            '挑出多段赚钱的规则，再看每一年。也可以前两段选、后两段验。';
+        const n=Number(val('leapsGaPopSize')),g=Number(val('leapsGaGenerations'));
+        const roundCap=Math.ceil(450/n);
+        $('leapsBudgetNote').textContent=n>0&&g>0?`${n} 组 × ${g} 代，最多试 ${Math.min(n*g,450)} 组。`+
+            (n*g>=450?`第 ${roundCap} 代已到 450 组上限，再加代数不会多试。`:
+                roundCap<=100?`每轮 ${n} 组时，${roundCap} 代可达到 450 组上限。`:'最多试 450 组。'):'';
         const news = [];
         const foreign = selected.filter(s => /\.[A-Z]{2,3}$/i.test(s) && !/\.US$/i.test(s));
         if (foreign.length) news.push('只支持美股，请取消 '+foreign.join('、'));
@@ -368,6 +380,6 @@ const LeapsV4 = (() => {
         review.mount($('leapsGaBest').querySelector('[data-review-root]'),result);
         $('leapsGaBest').scrollIntoView({block:'start',behavior:'instant'});
     }
-    return {example, init, refresh, validate, status, html, render, review};
+    return {example, init, refresh, validate, status, completion, html, render, review};
 })();
 if (typeof module !== 'undefined') module.exports=LeapsV4;

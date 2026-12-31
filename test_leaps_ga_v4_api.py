@@ -73,6 +73,9 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(report["sealed_symbols"], [])
         self.assertFalse(report["holdout_evaluated"])
         self.assertEqual(report["folds"], [])
+        self.assertEqual(set(report["fixed"]["screens"]), {"all"})
+        self.assertEqual(report["fixed"]["later"], {})
+        self.assertEqual(report["fixed"]["periods"][-1]["end"], body["end"])
         self.assertNotIn("holdout", report)
         self.assertIsNone(report["training"]["selected"])  # flat series, no buys
         self.assertEqual(len(report["coverage"]["windows"]), 4)
@@ -110,6 +113,32 @@ class ApiTest(unittest.TestCase):
                 self.assertEqual(row["metrics"], single["metrics"])
                 self.assertEqual(single["config"], result["config"])
                 self.assertEqual(single["data_hash"], result["data_hash"])
+
+    def test_calendar_comparison_preserves_locked_order_and_daily_boundaries(self):
+        rules = [dict(RULE, params=dict(RULE["params"], cooldown_days=n)) for n in (20, 10)]
+        body = dict(self.body, mode="compare", start="2021-10-07", end="2023-04-21",
+                    trained_through="2021-10-06", rules=rules, total_capital=10000)
+        with patch.object(v4, "_pool", side_effect=AssertionError("reselected")):
+            plain = self.client.post(URL, json=body).get_json()["result"]
+            result = self.client.post(URL, json=dict(body, fixed_periods=True)).get_json()["result"]
+            years = result.pop("years")
+            rolling = result.pop("rolling")
+            self.assertEqual([p["start"] for p in rolling], ["2022-01-01", "2022-04-01"])
+            self.assertEqual(rolling[0], years[1])
+            self.assertEqual(result, plain)
+            self.assertEqual([(p["start"], p["end"]) for p in years],
+                             [("2021-10-07", "2021-12-31"), ("2022-01-01", "2022-12-31"),
+                              ("2023-01-01", "2023-04-21")])
+            for y in years + rolling[1:]:
+                self.assertFalse(y["issues"])
+                self.assertEqual(set(y["results"]), {row["key"] for row in plain["comparisons"]})
+                self.assertEqual(y["benchmark"]["total_roi"], 0)
+                for rule, row in zip(rules, result["comparisons"]):
+                    self.assertEqual(row["params"], rule["params"])
+                    single = dict(self.body, mode="replay", start=y["start"], end=y["end"],
+                                  total_capital=10000, rule=rule)
+                    replay = self.client.post(URL, json=single).get_json()["result"]
+                    self.assertEqual(y["results"][row["key"]], v4.compact(replay["metrics"]))
 
     def test_reject_broken_selection_or_overlap_before_fetch(self):
         body = dict(self.body, mode="compare", rules=[RULE], total_capital=10000,
@@ -218,7 +247,7 @@ class ApiTest(unittest.TestCase):
         empty = run()
         Fake.dd, Fake.wf_trades = 5, 3
         with patch.object(v4, "Evaluator", Fake):
-            good = run()
+            good = run(include_years=True)
             with patch.object(Fake, "dd", 48):
                 failed = run()
         self.assertEqual(good["v4_report"]["status"], "passed")

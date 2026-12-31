@@ -7,10 +7,12 @@ import math
 import random
 from collections import Counter
 from dataclasses import asdict, dataclass, replace
+from datetime import date
 from statistics import median
 from time import perf_counter
 
 from drawdown.leaps_ga_sessions import DAY, sessions
+from drawdown.leaps_consistency import checkpoint, compact, select_fixed
 from drawdown.leaps_option_ga import LeapsEvolutionConfig, LeapsIndividual, LeapsParamRanges
 from drawdown.leaps_option_ga_v2 import Evaluator as BaseEvaluator, _CUTOFF, _FIELDS
 from drawdown.leaps_option_ga_v3 import CoarseSpace
@@ -371,7 +373,63 @@ def parse_comparison_rules(raw):
     return rules
 
 
-def compare_leaps_v4(series, rules, *, start, end, complete_through, capital):
+def _calendar_runs(data, start, end, selected, capital, cost_bps, guarded):
+    """Independent resets at calendar years and quarter starts. Neither view affects ranking."""
+    years, rolling, cache = [], [], {}
+    if not selected or end < start:
+        return dict(years=years, rolling=rolling)
+    needed = TREND_SESSIONS if guarded else WARMUP
+
+    def observe(a, b):
+        if (a, b) in cache:
+            return cache[a, b]
+        # Use exactly the same 365-day prehistory as a one-off bookmark replay.
+        lookback = a - 365 * DAY
+        window = {s: [(d, p) for d, p in pts if lookback <= d <= b] for s, pts in data.items()}
+        expected = set(sessions(a, b))
+        warm = set(sessions(lookback, a - DAY)[-needed:])
+        dates = [{d for d, _ in pts} for pts in window.values()]
+        problems = []
+        if not expected or any({d for d in seen if d >= a} != expected for seen in dates):
+            problems.append("incomplete_quotes")
+        if any(not warm <= seen for seen in dates):
+            problems.append("warmup")
+        results = {} if problems else _simulate(window, (a, b), selected, capital, cost_bps, guarded=guarded)
+        cache[a, b] = dict(start=a.isoformat(), end=b.isoformat(), issues=problems,
+                           benchmark=None if problems else _benchmark(window, (a, b)),
+                           results={k: compact(m) for k, m in results.items()})
+        return cache[a, b]
+
+    for year in range(start.year, end.year + 1):
+        years.append(observe(max(start, date(year, 1, 1)), min(end, date(year, 12, 31))))
+        for month in (1, 4, 7, 10):
+            a, b = date(year, month, 1), date(year + 1, month, 1) - DAY
+            if start <= a and b <= end:
+                rolling.append(observe(a, b))
+    return dict(years=years, rolling=rolling)
+
+
+def _concentration(data, interval, selected, details, capital, cost_bps, guarded):
+    """Describe filled orders, then re-run without the busiest symbol. Never score or re-rank."""
+    result, batches = {}, {}
+    for key, ind in selected.items():
+        trades = details[key].get("activity", {}).get("purchases", [])
+        if not trades:
+            continue
+        counts = Counter(t["symbol"] for t in trades)
+        busiest = min(counts, key=lambda s: (-counts[s], s))
+        result[key] = dict(symbol=busiest, count=counts[busiest], without=None)
+        if len(data) > 1:
+            batches.setdefault(busiest, {})[key] = ind
+    for excluded, rules in batches.items():
+        remaining = {s: pts for s, pts in data.items() if s != excluded}
+        observed = _simulate(remaining, interval, rules, capital, cost_bps, guarded=guarded)
+        for key, m in observed.items():
+            result[key]["without"] = compact(m)
+    return result
+
+
+def compare_leaps_v4(series, rules, *, start, end, complete_through, capital, include_years=False):
     """Independent cash accounts on identical quotes. Keep input order, never pick a winner."""
     _check_group(rules)
     rule = rules[0]
@@ -387,7 +445,7 @@ def compare_leaps_v4(series, rules, *, start, end, complete_through, capital):
     coverage = _coverage(data, [interval], complete_through, TREND_SESSIONS if guarded else WARMUP)
     fixed = {r.individual.key: r.individual for r in rules}
     metrics = _simulate(data, interval, fixed, capital, rule.cost_bps, curve=True, guarded=guarded)
-    return dict(
+    out = dict(
         mode="compare", total_evaluated=len(fixed),
         config=dict(engine_version="v4", algorithm_version=rule.algorithm_version, guarded=guarded,
                     symbols=sorted(data), start=start.isoformat(), end=end.isoformat(),
@@ -398,6 +456,9 @@ def compare_leaps_v4(series, rules, *, start, end, complete_through, capital):
         coverage=coverage["symbols"], completed_through=complete_through.isoformat(),
         data_hash=_digest(data),
     )
+    if include_years:
+        out.update(_calendar_runs(data, *interval, fixed, capital, rule.cost_bps, guarded))
+    return out
 
 
 def replay_leaps_v4(series, rule, *, start, end, complete_through, capital):
@@ -409,7 +470,7 @@ def replay_leaps_v4(series, rule, *, start, end, complete_through, capital):
     return dict(out, mode="replay", metrics=item["metrics"], params=item["params"])
 
 
-def _train(pool, adjacency, full, blocks, bounds, capital, limit, coverage_issues):
+def _rank_rows(pool, adjacency, full, blocks, bounds, capital, limit):
     """Only inputs available at the training boundary may affect this ranking."""
     counts = Counter()
     rows = {}
@@ -457,7 +518,29 @@ def _train(pool, adjacency, full, blocks, bounds, capital, limit, coverage_issue
                 -primary if primary is not None else math.inf,
                 row["train_worst_drawdown"], row["key"])
 
-    ranking = sorted(rows.values(), key=order)
+    return rows, sorted(rows.values(), key=order), counts
+
+
+def _fixed_screen(pool, graph, full, blocks, bounds, capital, limit, issues, ranking, benchmarks):
+    """Prefix checks use only the original candidate order and relationships available at each size."""
+    screen = select_fixed(ranking, benchmarks, issues, SHORTLIST_SIZE)
+    checks = []
+    keys = list(pool)
+    for size in sorted({len(keys) // 3, 2 * len(keys) // 3} - {0, len(keys)}):
+        prefix = {k: pool[k] for k in keys[:size]}
+        partial = {k: [peer for peer in graph[k] if peer in prefix] for k in prefix}
+        _, ordered, _ = _rank_rows(prefix, partial, full, blocks, bounds, capital, limit)
+        checks.append(checkpoint(select_fixed(ordered, benchmarks, issues, SHORTLIST_SIZE)))
+    screen["checks"] = checks + [checkpoint(screen)]
+    return screen
+
+
+def _train(pool, adjacency, full, blocks, bounds, capital, limit, coverage_issues, *,
+           fixed=None, benchmarks=None):
+    rows, ranking, counts = _rank_rows(pool, adjacency, full, blocks, bounds, capital, limit)
+    if fixed is not None:
+        fixed.update(_fixed_screen(pool, adjacency, full, blocks, bounds, capital, limit,
+                                   coverage_issues, ranking, benchmarks))
     # Explanations are derived AFTER sorting and from these same, historical results only.
     active = [row for row in ranking if row["training"]["trade_count"]]
     for row in ranking[:SHORTLIST_SIZE]:
@@ -555,7 +638,7 @@ def _walk_forward(folds, capital, limit):
 def evolve_leaps_parameters_v4(series, config=None, param_ranges=None, *,
                                min_entry_date=None, end_date=None, complete_through=None,
                                cost_bps=100., max_drawdown_limit=40., guarded=False,
-                               shortlist_only=False):
+                               shortlist_only=False, include_years=False):
     """Run one predeclared experiment. No preset, broker, file or global RNG writes."""
     started = perf_counter()
     config = config or LeapsEvolutionConfig()
@@ -606,8 +689,31 @@ def evolve_leaps_parameters_v4(series, config=None, param_ranges=None, *,
     bench = {"cash": {"total_roi": 0., "max_drawdown_pct": 0.}}
     blocks, folds = [], []
     detail_count = 0
+    screens = {}
 
     def package(report):
+        # Only the original four development windows. Never unlock or rank the final period.
+        snapshots, later = [], {}
+        for label, screen in screens.items():
+            chosen = {row["key"]: pool[row["key"]] for row in screen["diagnostics"]}
+            cutoff = periods[screen["used"] - 1][1]
+            if include_years:
+                screen.update(_calendar_runs(dev, start, cutoff, chosen, capital, cost_bps, guarded))
+                if label == "early":
+                    # Keep the frozen screen independent of any return after its decision date.
+                    later = _calendar_runs(dev, cutoff + DAY, periods[3][1], chosen,
+                                           capital, cost_bps, guarded)
+        show = {row["key"] for screen in screens.values() for row in screen["diagnostics"]}
+        for i, metrics in enumerate(blocks):
+            a, b = periods[i]
+            snapshots.append(dict(start=a.isoformat(), end=b.isoformat(), benchmark=bench[f"W{i+1}"],
+                                  issues=_coverage_reasons(coverage, development, [i]),
+                                  results={k: compact(metrics[k]) for k in sorted(show)}))
+        report["fixed"] = dict(screens=screens, periods=snapshots, later=later)
+        calendar_count = 0
+        for s in (*screens.values(), later):
+            unique = {(p["start"], p["end"]): p for name in ("years", "rolling") for p in s.get(name, ())}
+            calendar_count += sum(len(p["results"]) for p in unique.values())
         report.update(
             development_symbols=development, sealed_symbols=sealed, coverage=coverage,
             benchmarks=bench, folds=folds, config_hash=_digest(cfg), data_hash=_digest(data),
@@ -623,6 +729,10 @@ def evolve_leaps_parameters_v4(series, config=None, param_ranges=None, *,
                                      comparison_tests=sum(len(f["alternatives"]) for f in folds),
                                      holdout_tests=int(bool(report.get("holdout"))) +
                                      int(bool(report.get("unseen_symbol_holdout"))),
+                                     calendar_simulations=calendar_count,
+                                     concentration_simulations=sum(
+                                         bool(row.get("concentration", {}).get("without"))
+                                         for s in screens.values() for row in s["diagnostics"]),
                                      elapsed_ms=round((perf_counter() - started) * 1000, 2)))
 
     # A test window is only promoted to training data in the NEXT fold.
@@ -634,13 +744,24 @@ def evolve_leaps_parameters_v4(series, config=None, param_ranges=None, *,
             bench[f"W{i + 1}"] = _benchmark(dev, periods[i])
         interval = (start, periods[k - 1][1])
         full = _simulate(dev, interval, pool, capital, cost_bps, guarded=guarded)
+        screen = screens.setdefault("early" if k == 2 else "all", {}) if k in (2, 4) else None
         report = _train(pool, graph, full, blocks, periods[:k], capital, max_drawdown_limit,
-                        _coverage_reasons(coverage, development, range(k)))
+                        _coverage_reasons(coverage, development, range(k)), fixed=screen,
+                        benchmarks=[bench[f"W{i+1}"] for i in range(k)])
         report["benchmark"] = _benchmark(dev, interval, capital=capital)
         # Rank first. Only then build the historical charts for this frozen list.
         picks = {row["key"]: pool[row["key"]] for row in report["diagnostics"]}
+        fixed_rows = screen["diagnostics"] if screen is not None and include_years else []
+        selected = {row["key"]: pool[row["key"]] for row in fixed_rows}
+        picks.update(selected)
         details = _simulate(dev, interval, picks, capital, cost_bps, curve=True, guarded=guarded)
         detail_count += len(picks)
+        checks = _concentration(dev, interval, selected, details, capital, cost_bps, guarded)
+        for row in fixed_rows:
+            key = row["key"]
+            if key in checks:
+                row["concentration"] = checks[key]
+                row["training"]["activity"] = details[key]["activity"]
         for row in report["diagnostics"]:
             replay = details[row["key"]]
             for field in ("nav_curve", "activity"):

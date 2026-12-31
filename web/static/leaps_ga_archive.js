@@ -1,8 +1,8 @@
 /* Build a portable, read-only review in the browser. No page HTML, login state or storage is copied. */
 const LeapsArchive = (() => {
     'use strict';
-    const js=['vendor/plotly-2.35.2.min.js','leaps_ga_favorites.js','leaps_ga_review.js','leaps_ga_v4.js'];
-    const css=['leaps_ga_v4.css','leaps_ga_review.css'];
+    const js=['vendor/plotly-2.35.2.min.js','leaps_ga_favorites.js','leaps_ga_fixed.js','leaps_ga_review.js','leaps_ga_v4.js'];
+    const css=['leaps_ga_v4.css','leaps_ga_review.css','leaps_ga_fixed.css'];
 
     async function asset(file) {
         const style=file.endsWith('.css');
@@ -19,11 +19,11 @@ const LeapsArchive = (() => {
     function capture(state,url) {
         const stage=state.rounds[state.step];
         if (stage.manual && !stage.locked) throw new Error('先锁定规则，揭晓后再保存。');
-        const {step,index,tab,cash,dd,history,showAll}=state;
+        const {step,index,tab,cash,dd,history,showAll,fixed,slice,metric}=state;
         // Drop any parameters/fragments on the current URL, including imported bookmarks.
         const site=new URL(url);
         return {site:site.origin+site.pathname,result:state.result,after:stage.comparison,
-            view:{step,index,tab,cash,dd,history,showAll}};
+            view:{step,index,tab,cash,dd,history,showAll,fixed,slice,metric}};
     }
 
     function documentHTML(snapshot,scripts,styles) {
@@ -65,7 +65,7 @@ ${inline.join('\n')}
     const r=saved.result,c=r.config;
     document.getElementById('site').href=saved.site;
     document.getElementById('origin').textContent=c.start+' 至 '+(r.requestedEnd||c.end)+
-        ' · '+(c.guarded?'V4.1':'V4.0')+' · '+(saved.after?'自选回放':'自动分两轮')+
+        ' · '+(c.guarded?'V4.1':'V4.0')+' · '+(saved.after?'自选回放':'自动分段')+
         ' · 行情记录 '+r.v4_report.data_hash.slice(0,12);
     const root=document.getElementById('leapsGaMainPanel');
     root.innerHTML=LeapsV4.html(r);

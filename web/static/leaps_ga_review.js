@@ -1,6 +1,7 @@
 /* Read the shortlist in the original selection order. No result in a later period is a sort key. */
 const LeapsReview = (() => {
     'use strict';
+    const fixed=typeof module==='undefined'?LeapsFixed:require('./leaps_ga_fixed.js');
     const DAY=86400000;
     const after=iso=>new Date(Date.parse(iso)+DAY).toISOString().slice(0,10);
     const modes={touch:'触及下轨',bounce:'回到带内',both:'触及或回升'};
@@ -47,7 +48,7 @@ const LeapsReview = (() => {
         const rounds=stages(result);
         const step=Math.max(0,rounds.findIndex(s=>!s.final && s.train.selected));
         const chosen=new Set(rounds[step].train.diagnostics.filter(r=>valid(rounds[step],r)).map(r=>r.key));
-        return {result,rounds,step,index:0,chosen,cash:false,busy:false,error:'',showAll:false,dd:false,
+        return {result,rounds,step,index:0,chosen,cash:false,busy:false,error:'',showAll:false,dd:false,fixed:null,
             history:!Object.keys(rounds[step].results).length,
             tab:Object.keys(rounds[step].results).length?'compare':'reason'};
     }
@@ -58,14 +59,14 @@ const LeapsReview = (() => {
         if (!rows.length) throw new Error('请至少选择一组有过买入的规则。');
         const rules=rows.map(row=>({algorithm_version:c.algorithm_version,params:row.params,
             cost_bps:c.cost_bps,max_drawdown_limit:c.max_drawdown_limit}));
-        return {engine_version:'v4',mode:'compare',rules,capital_mode:'fixed',total_capital:c.total_capital,
+        return {engine_version:'v4',mode:'compare',rules,...(stage.fixed?{fixed_periods:true}:{}),capital_mode:'fixed',total_capital:c.total_capital,
             symbols:[...c.symbols],trained_through:stage.train.end,start:stage.period.start,end:stage.period.end};
     }
     function accept(state,out) {
         const stage=state.rounds[state.step],cfg=state.result.config,c=out?.config;
         const expected=stage.train.diagnostics.filter(row=>state.chosen.has(row.key) && row.training.trade_count);
         if (!stage.manual || stage.locked || !expected.length || out?.mode!=='compare' ||
-            c?.start!==stage.period.start || c.end!==stage.period.end ||
+            c?.start!==stage.period.start || c.end!==stage.period.end || (stage.fixed&&!fixed.validYears(out,expected)) ||
             c.total_capital!==cfg.total_capital || c.algorithm_version!==cfg.algorithm_version ||
             c.cost_bps!==cfg.cost_bps || c.max_drawdown_limit!==cfg.max_drawdown_limit ||
             JSON.stringify(c.symbols)!==JSON.stringify(cfg.symbols) || out.comparisons?.length!==expected.length ||
@@ -103,6 +104,7 @@ const LeapsReview = (() => {
         const gapText=n=>n==null?'—':n===0?'持平':(n>0?'赢 ':'输 ')+fmt(Math.abs(n));
         const delta=n=>n==null?'—':`<b class="${valueColor(n)}">${gapText(n)}</b>`;
         const short=p=>`跌 ${text(p.drawdown_threshold_pct)}% · ${text(modes[p.entry_mode])} · 每笔 ${text(p.position_pct)}%`;
+        const consistent=fixed.create({...ui,btn,segment,short,delta,spread});
         const title=(stage,row,i)=>!row.training.trade_count?'未排名':valid(stage,row)?'第 '+(i+1)+' 名':'试算 '+(i+1);
         const gain=m=>m?.trade_count?change(m.total_roi):m?'没买入':'—';
         const rate=(m,period)=>!m?'—':!m.trade_count?'没买入':yearOK(period)?change(m.cagr):'不足一年';
@@ -405,7 +407,8 @@ const LeapsReview = (() => {
             const save=s.offline || (stage.manual&&!stage.locked)?'':`<div class="lr-export">
                 <button type="button" data-lr="download" ${s.saving?'disabled':''}>${s.saving?'正在打包…':'保存本次图表'}</button>
                 <span role="status">${text(s.savedMessage||'下载到本机，保留当时的参数、排名和盈亏，可离线查看。')}</span></div>`;
-            return `<section class="lr-workspace">${header(s,stage)}${board(s,stage)}${detail(s,stage)}${subtitle}${save}</section>`;
+            const content=s.fixed?consistent.render(s,stage):header(s,stage)+board(s,stage)+detail(s,stage);
+            return `<section class="lr-workspace">${consistent.tabs(s,stage)}${content}${subtitle}${save}</section>`;
         }
         function series(s) {
             const stage=s.rounds[s.step],rows=stage.train.diagnostics,focus=rows[s.index];
@@ -471,13 +474,14 @@ const LeapsReview = (() => {
             if (old && typeof Plotly!=='undefined' && old.data) Plotly.purge(old);
         }
         function paint(focus) {
-            const open=['.lr-how','.lr-rules','.lr-matrix details','.lr-score-reason details'].filter(q=>root.querySelector(q)?.open);
+            const open=['.lr-how','.lr-rules','.lr-matrix details','.lr-score-reason details','.ls-budget','.ls-screen'].filter(q=>root.querySelector(q)?.open);
             clearChart();
             root.innerHTML=html(state);
             for (const q of open) root.querySelector(q)?.setAttribute('open','');
             if (!state.offline) favorites.sync();
             else if (state.offline.site) {
-                root.querySelector('.lr-board th:last-child').textContent='复用规则';
+                const heading=root.querySelector('.lr-board th:last-child');
+                if (heading) heading.textContent='复用规则';
                 for (const b of root.querySelectorAll('button[data-rule]')) {
                     const a=document.createElement('a');
                     a.className='lr-open';
@@ -490,6 +494,13 @@ const LeapsReview = (() => {
             }
             else root.querySelectorAll('[data-fav]').forEach(x=>x.hidden=true);
             chart();
+            const scroller=root.querySelector('.ls-matrix .v4-scroll');
+            if (scroller && scroller.scrollWidth>scroller.clientWidth+1) {
+                root.querySelector('.ls-pan').hidden=false;
+                const selected=scroller.querySelector('thead .ls-current');
+                const offset=selected.getBoundingClientRect().right-scroller.getBoundingClientRect().right;
+                if (offset>0) scroller.scrollLeft=Math.ceil(offset)+6;
+            }
             if (focus) root.querySelector(focus)?.focus({preventScroll:true});
         }
         async function saveCharts(s) {
@@ -553,12 +564,19 @@ const LeapsReview = (() => {
         }
         function handle(e) {
             if (state.busy || e.target.closest('[data-fav],label,input,a')) return;
-            const row=e.target.closest('tr[data-index]');
+            const row=e.target.closest('tr[data-index],[data-fixed-index]');
             const button=e.target.closest('button[data-lr]');
             if (!row&&!button) return;
-            const kind=button?.dataset.lr||'rule', v=button?.dataset.choice??row?.dataset.index;
+            const kind=button?.dataset.lr||'rule', v=button?.dataset.choice??row?.dataset.index??row?.dataset.fixedIndex;
             const s=state;
             switch (kind) {
+                case 'view':
+                    if (s.rounds[s.step].locked) return;
+                    if (v==='original') Object.assign(s,context(s.result));
+                    else fixed.activate(s,v);
+                    break;
+                case 'slice': s.slice=v; break;
+                case 'metric': s.metric=v; break;
                 case 'stage':
                     s.step=Number(v);s.index=0;
                     s.history=!Object.keys(s.rounds[s.step].results).length;
@@ -578,7 +596,10 @@ const LeapsReview = (() => {
                 default: return;
             }
             paint('[data-lr="'+kind+'"]'+(v==null?'':'[data-choice="'+v+'"]'));
-            if (kind==='rule' && window.innerWidth<720) root.querySelector('.lr-card').scrollIntoView({block:'start'});
+            if (kind==='rule' && window.innerWidth<720 && !button?.closest('.ls-matrix')) {
+                root.querySelector('.lr-card')?.scrollIntoView({block:'start'});
+            }
+            if (kind==='view') root.scrollIntoView({block:'start'});
         }
         function unmount() {
             clearChart();
@@ -592,6 +613,8 @@ const LeapsReview = (() => {
             root=node;
             state=context(result);
             state.offline=offline;
+            const first=offline?.view ? offline.view.fixed : 'all';
+            if (first) fixed.activate(state,first);
             if (offline?.view) {
                 if (offline.after) {
                     state.chosen=new Set(offline.after.comparisons.map(x=>x.key));

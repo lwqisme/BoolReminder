@@ -19,6 +19,7 @@
     <link rel="stylesheet" href="/static/parameter_lab.css?v={{ parameter_lab_css_version }}">
     <link rel="stylesheet" href="/static/leaps_ga_v4.css?v={{ leaps_v4_assets }}">
     <link rel="stylesheet" href="/static/leaps_ga_review.css?v={{ leaps_v4_assets }}">
+    <link rel="stylesheet" href="/static/leaps_ga_fixed.css?v={{ leaps_v4_assets }}">
 </head>
 <body{% if leaps_preview %} data-leaps-preview="1"{% endif %}>
     <div class="shell">
@@ -392,7 +393,7 @@
                     </details>
                     <div id="leapsReviewMode" class="v4-only">
                         <div class="lr-switch" role="radiogroup" aria-label="怎样选参数">
-                            <label><input type="radio" name="leapsReviewMode" value="auto" checked>自动分两轮</label>
+                            <label><input type="radio" name="leapsReviewMode" value="auto" checked>自动分段</label>
                             <label><input type="radio" name="leapsReviewMode" value="manual" id="leapsPickFirst">自己定分界日</label>
                         </div>
                         <label id="leapsCutoffLabel" hidden>选参截至 <input type="date" id="leapsCutoff"></label>
@@ -417,6 +418,7 @@
                             <input id="leapsGaSeed" type="number" step="1" placeholder="空=随机" style="width:100px;">
                         </label>
                     </div>
+                    <p id="leapsBudgetNote" class="v4-only"></p>
                     <div class="v4-only leaps-fields leaps-policy">
                         <label>仓位规则
                             <select id="leapsV4Guard">
@@ -774,6 +776,7 @@
     <script src="/static/vendor/plotly-2.35.2.min.js"></script>
     <script src="/static/leaps_ga_favorites.js?v={{ leaps_v4_assets }}"></script>
     <script src="/static/leaps_ga_archive.js?v={{ leaps_v4_assets }}"></script>
+    <script src="/static/leaps_ga_fixed.js?v={{ leaps_v4_assets }}"></script>
     <script src="/static/leaps_ga_review.js?v={{ leaps_v4_assets }}"></script>
     <script src="/static/leaps_ga_v4.js?v={{ leaps_v4_assets }}"></script>
     <script>
@@ -8541,7 +8544,7 @@
                     window._leapsGaFullPrices = data2.price_series_by_symbol || null;
                     if (manual) data2.result.requestedEnd = requestedEnd;
                     renderLeapsGaResults(data2.result, data2.elapsed_ms);
-                    statusEl.textContent = manual ? '已列出候选，等待你勾选' : useV4 ? '已完成 · ' + LeapsV4.status(data2.result.v4_report.status) : useV3 ? '✅ 完成 (V3 抗过拟合)' : useV2 ? '✅ 完成 (V2 实验)' : '✅ 完成 (Python)';
+                    statusEl.textContent = useV4 ? LeapsV4.completion(data2.result) : useV3 ? '✅ 完成 (V3 抗过拟合)' : useV2 ? '✅ 完成 (V2 实验)' : '✅ 完成 (Python)';
                     btn.disabled = false; btn.textContent = '🚀 开始进化'; leapsGaRunning = false; LeapsV4.refresh();
                 }
 

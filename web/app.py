@@ -8977,7 +8977,8 @@ def strategy_parameter_lab_page():
     static_dir = Path(__file__).parent / "static"
     v4_assets = b"".join((static_dir / asset).read_bytes() for asset in
                          ("leaps_ga_v4.js", "leaps_ga_favorites.js", "leaps_ga_v4.css",
-                          "leaps_ga_review.js", "leaps_ga_review.css", "leaps_ga_archive.js"))
+                          "leaps_ga_review.js", "leaps_ga_review.css", "leaps_ga_archive.js",
+                          "leaps_ga_fixed.js", "leaps_ga_fixed.css"))
     response = app.make_response(render_template(
         "strategy_parameter_lab.html",
         leaps_preview=app.config.get("LEAPS_PREVIEW", False),
@@ -10705,7 +10706,8 @@ def api_strategy_lab_parameter_lab_leaps_ga_evolve():
             from drawdown.leaps_option_ga_v4 import compare_leaps_v4, replay_leaps_v4
             options = dict(start=start_date, end=end_date, complete_through=complete_through,
                            capital=ga_config.total_capital)
-            result = (compare_leaps_v4(price_series_by_symbol, fixed_rules, **options) if mode == "compare"
+            result = (compare_leaps_v4(price_series_by_symbol, fixed_rules, **options,
+                                       include_years=payload.get("fixed_periods") is True) if mode == "compare"
                       else replay_leaps_v4(price_series_by_symbol, replay_rule, **options))
             return _json_response_with_optional_gzip({
                 "success": True, "result": result,
@@ -10750,6 +10752,7 @@ def api_strategy_lab_parameter_lab_leaps_ga_evolve():
                 max_drawdown_limit=float(payload.get("max_drawdown_limit", 40.0)),
                 guarded=payload.get("guarded", True),
                 shortlist_only=mode == "shortlist",
+                include_years=True,
             )
         elif engine_version == "v3":
             from drawdown.leaps_option_ga_v3 import evolve_leaps_parameters_v3

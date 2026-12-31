@@ -3,6 +3,7 @@ const fs = require('node:fs');
 const {html,review} = require('./web/static/leaps_ga_v4.js');
 const favorites = require('./web/static/leaps_ga_favorites.js');
 const archive = require('./web/static/leaps_ga_archive.js');
+const fixed = require('./web/static/leaps_ga_fixed.js');
 const id = '4.0~100~40~15~touch~20~100~40~90~80~50~10~10';
 const rule = favorites.decode(id);
 assert.equal(rule.params.stage2_sell,50);
@@ -65,6 +66,31 @@ for (const result of raw) {
             }
         }
     }
+    for (const mode of ['all','early']) {
+        fixed.activate(s,mode);
+        const screen=result.v4_report.fixed.screens[mode];
+        assert.equal(s.fixed,mode);
+        const page=review.html(s);
+        assert.equal((page.match(/data-fixed-index=/g)||[]).length,screen.diagnostics.length);
+        assert.equal(page.includes('没有通过全部筛选的规则'),!screen.diagnostics.length);
+        assert.equal(page.includes('未开启最终测试'),!result.v4_report.holdout_evaluated);
+        assert(page.includes('要不要加代数'));
+        for (let i=0;i<screen.diagnostics.length;i++){
+            s.index=i;
+            const row=screen.diagnostics[i];
+            const counted=fixed.count(result.v4_report.fixed.periods.slice(0,screen.used),row.key,
+                result.config.max_drawdown_limit);
+            for (const name of ['profits','wins','active']) assert.equal(counted[name],row.stats[name]);
+            for (const slice of ['year','blocks','rolling']) for (const metric of ['roi','edge','dd']){
+                Object.assign(s,{slice,metric});
+                const rendered=review.html(s);
+                assert(!/undefined|NaN|<img|onclick|存为预设|\[object Object\]/.test(rendered));
+                assert(rendered.includes('为什么排第 '+(i+1)+' 名'));
+                assert.equal(rendered.includes('后来表现'),mode==='early');
+                assert.equal(rendered.includes('重叠 9 个月'),slice==='rolling');
+            }
+        }
+    }
     assert.equal(JSON.stringify(result),before);
 }
 assert.equal(review.spread({trade_count:4,total_roi:48.16},{total_roi:72.08}),-23.92);
@@ -118,3 +144,44 @@ assert.deepEqual(embedded.after,after);
 assert.equal(embedded.danger,'</script><img onerror=bad>');
 manual.offline=record;
 assert(!review.html(manual).includes('data-lr="download"'));
+
+const slice=(trade_count,total_roi,max_drawdown_pct,stock)=>({
+    issues:[],benchmark:{total_roi:stock,max_drawdown_pct:7},results:{a:{trade_count,total_roi,max_drawdown_pct}}
+});
+assert.deepEqual(fixed.count([
+    slice(0,0,0,-12),slice(1,-5,45,-9),slice(2,3,40,3),slice(1,4,2,1),
+    {issues:['warmup'],benchmark:null,results:{}}
+],'a',40),{active:3,profits:2,wins:1,empty:1,missing:1,losses:1,breaches:1});
+const locked=review.context({...raw[1],mode:'shortlist',requestedEnd:'2024-07-01'});
+fixed.activate(locked,'all');
+const top=locked.rounds[0].train.diagnostics[0];
+locked.chosen=new Set([top.key]);
+const request=review.lockedPayload(locked);
+assert.equal(request.fixed_periods,true);
+assert.deepEqual(request.rules.map(r=>r.params),[top.params]);
+const benchmark={total_roi:4,max_drawdown_pct:5};
+const {start,end}=request;
+const years=[
+    {start:'2023-01-01',end:'2023-12-31'}, {start:'2024-01-01',end}
+].map(p=>({...p,benchmark,issues:[],results:{[top.key]:top.training}}));
+years.unshift({start,end:'2022-12-31',benchmark:null,issues:['incomplete_quotes'],results:{}});
+const rolling=[years[1],{...years[1],start:'2023-04-01',end:'2024-03-31'},
+    {...years[1],start:'2023-07-01',end:'2024-06-30'}];
+const later={mode:'compare',config:{...locked.result.config,start,end},completed_through:end,rolling,
+    comparisons:[{key:top.key,params:top.params,metrics:{...top.training,final_equity:12345}}],
+    years,benchmark};
+for (const bad of [[],[...years].reverse(),[years[0],{...years[1],results:{}},years[2]],
+    [years[0],{...years[1],end:'2023-12-29'},years[2]],[years[0],years[1],{...years[2],benchmark:null}]]){
+    assert.throws(()=>review.accept(locked,{...later,years:bad}));
+}
+assert.throws(()=>review.accept(locked,{...later,rolling:rolling.slice(1)}));
+assert.throws(()=>review.accept(locked,{...later,rolling:rolling.slice().reverse()}));
+review.accept(locked,later);
+fixed.activate(locked,'early');
+assert.equal(locked.fixed,'all');
+assert.throws(()=>review.lockedPayload(locked));
+assert(!review.html(locked).includes('data-lr="view"'));
+assert(review.html(locked).includes('锁定后连续持有'));
+const snapshot=archive.capture(locked,pageUrl);
+assert.equal(snapshot.view.fixed,'all');
+assert.deepEqual(snapshot.after.years,years);

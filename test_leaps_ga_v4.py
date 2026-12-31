@@ -185,7 +185,7 @@ class ProtocolTests(unittest.TestCase):
             self.assertEqual(before["folds"][i]["training"], later["folds"][i]["training"])
         for modified in [changed(BOUNDS[4][0], SYMBOLS), changed(DAYS[0], ["TSM.US"])]:
             later = self.fake(modified)
-            for field in ("training", "folds", "frozen", "pool_hash", "config_hash"):
+            for field in ("training", "folds", "frozen", "pool_hash", "config_hash", "fixed"):
                 self.assertEqual(before[field], later[field])
             self.assertNotEqual(before["data_hash"], later["data_hash"])
             self.assertEqual(later["status"], "failed")
